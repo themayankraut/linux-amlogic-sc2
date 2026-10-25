@@ -6,6 +6,7 @@
 #include "aml_vdec_platform.h"
 #include "aml_vdec_hw.h"
 #include "h264.h"
+#include "av1.h"
 #include "mpeg12.h"
 #include "mjpeg.h"
 
@@ -20,6 +21,17 @@ static struct aml_video_fmt aml_s4_video_formats[] = {
 		.num_planes = 1,
 		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_1080P_MAX_W, 2,
 			AML_VDEC_MIN_H, AML_VDEC_1080P_MAX_H, 2},
+	},
+	{
+		.name = "AV1",
+		.fourcc = V4L2_PIX_FMT_AV1_FRAME,
+		.type = AML_FMT_DEC,
+		.align = 64,
+		.is_10_bit_support = 0,
+		.codec_type = CODEC_TYPE_AV1,
+		.num_planes = 1,
+		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_4K_MAX_W, 2,
+			AML_VDEC_MIN_H, AML_VDEC_4K_MAX_H, 2},
 	},
 	{
 		.name = "MPEG-2",
@@ -102,6 +114,11 @@ const struct aml_codec_ops aml_S4_dec_ops[] = {
 		.init = aml_h264_init,
 		.exit = aml_h264_exit,
 		.run = aml_h264_dec_run,
+	},
+	[CODEC_TYPE_AV1] = {
+		.init = aml_av1_init,
+		.exit = aml_av1_exit,
+		.run = aml_av1_dec_run,
 	},
 	[CODEC_TYPE_MPEG2] = {
 		.init = aml_mpeg12_init,
