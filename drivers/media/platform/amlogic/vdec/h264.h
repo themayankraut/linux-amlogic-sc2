@@ -296,4 +296,11 @@ int aml_h264_init(void *priv);
 void aml_h264_exit(void *priv);
 int aml_h264_dec_run(void *priv);
 
+int aml_h264_build_sps(u8 *out, size_t out_size,
+		       const struct v4l2_ctrl_h264_sps *sps);
+int aml_h264_build_pps(u8 *out, size_t out_size,
+		       const struct v4l2_ctrl_h264_pps *pps,
+		       const struct v4l2_ctrl_h264_scaling_matrix *sm,
+		       u8 chroma_format_idc);
+
 #endif
