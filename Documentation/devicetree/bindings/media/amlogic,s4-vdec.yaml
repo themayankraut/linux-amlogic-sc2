@@ -11,15 +11,19 @@ maintainers:
   - Zhentao Guo <zhentao.guo@amlogic.com>
 
 description:
-  The Video Decoder Accelerator present on Amlogic SOCs.
-  It supports stateless h264 decoding.
+  The video decoder (DOS block) of the Amlogic S4 family. It has two cores,
+  VDEC for H.264, MPEG-1/2, MPEG-4 Part 2 and MJPEG, and the HEVC core for
+  HEVC, VP9 and AV1. Both run microcode that the secure world loads, and
+  are exposed as a stateless V4L2 decoder.
 
 properties:
   compatible:
     const: amlogic,s4-vdec
 
   reg:
-    maxItems: 2
+    items:
+      - description: DOS register block, both decoder cores
+      - description: DMC request control, gates the cores' memory requests
 
   reg-names:
     items:
@@ -27,10 +31,16 @@ properties:
       - const: dmc
 
   interrupts:
-    maxItems: 3
+    items:
+      - description: HEVC core
+      - description: VDEC core
+      - description: third DOS mailbox, not used by the decoder
 
   clocks:
-    maxItems: 3
+    items:
+      - description: DOS bus clock
+      - description: VDEC core clock
+      - description: HEVC core clock
 
   clock-names:
     items:
@@ -39,7 +49,9 @@ properties:
       - const: hevcf
 
   power-domains:
-    maxItems: 2
+    items:
+      - description: VDEC core
+      - description: HEVC core
 
   power-domain-names:
     items:
