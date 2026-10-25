@@ -555,6 +555,7 @@ struct aml_vdec_hw *vdec_get_hw(void *priv)
 }
 
 static const struct regmap_config dos_regmap_conf = {
+	.name = "dos",
 	.reg_bits = 32,
 	.val_bits = 32,
 	.reg_stride = 4,
@@ -562,6 +563,7 @@ static const struct regmap_config dos_regmap_conf = {
 };
 
 static const struct regmap_config dmc_regmap_conf = {
+	.name = "dmc",
 	.reg_bits = 32,
 	.val_bits = 32,
 	.reg_stride = 4,
