@@ -88,6 +88,16 @@ static const struct aml_vdec_v4l2_ctrl controls[] = {
 			.id = V4L2_CID_STATELESS_AV1_FILM_GRAIN,
 		},
 	}, {
+		.codec_type = CODEC_TYPE_VP9,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_VP9_FRAME,
+		},
+	}, {
+		.codec_type = CODEC_TYPE_VP9,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_VP9_COMPRESSED_HDR,
+		},
+	}, {
 		.codec_type = CODEC_TYPE_MPEG2,
 		.cfg = {
 			.id = V4L2_CID_STATELESS_MPEG2_SEQUENCE,
@@ -111,6 +121,9 @@ static const struct aml_dec_type dec_type_name[] = {
 	}, {
 		.codec_type = CODEC_TYPE_AV1,
 		.name = "AV1",
+	}, {
+		.codec_type = CODEC_TYPE_VP9,
+		.name = "VP9",
 	}, {
 		.codec_type = CODEC_TYPE_MPEG2,
 		.name = "MPEG2",
