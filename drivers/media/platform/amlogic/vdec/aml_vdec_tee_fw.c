@@ -82,6 +82,11 @@ static struct aml_tee_fw firmware[] = {
 		.core = CORE_VDEC_LEGENCY,
 		.is_swap = 1,
 	},
+	[CODEC_TYPE_MPEG2] = {
+		.fw_format = VIDEO_DEC_MPEG12_MULTI,
+		.core = CORE_VDEC_LEGENCY,
+		.is_swap = 0,
+	},
 };
 
 static int optee_ctx_match(struct tee_ioctl_version_data *ver, const void *data)
