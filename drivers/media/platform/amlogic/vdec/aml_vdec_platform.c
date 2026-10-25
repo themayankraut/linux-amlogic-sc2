@@ -7,6 +7,7 @@
 #include "aml_vdec_hw.h"
 #include "h264.h"
 #include "mpeg12.h"
+#include "mjpeg.h"
 
 static struct aml_video_fmt aml_s4_video_formats[] = {
 	{
@@ -27,6 +28,17 @@ static struct aml_video_fmt aml_s4_video_formats[] = {
 		.align = 64,
 		.is_10_bit_support = 0,
 		.codec_type = CODEC_TYPE_MPEG2,
+		.num_planes = 1,
+		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_1080P_MAX_W, 2,
+			AML_VDEC_MIN_H, AML_VDEC_1080P_MAX_H, 2},
+	},
+	{
+		.name = "JPEG",
+		.fourcc = V4L2_PIX_FMT_JPEG,
+		.type = AML_FMT_DEC,
+		.align = 64,
+		.is_10_bit_support = 0,
+		.codec_type = CODEC_TYPE_MJPEG,
 		.num_planes = 1,
 		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_1080P_MAX_W, 2,
 			AML_VDEC_MIN_H, AML_VDEC_1080P_MAX_H, 2},
@@ -95,6 +107,11 @@ const struct aml_codec_ops aml_S4_dec_ops[] = {
 		.init = aml_mpeg12_init,
 		.exit = aml_mpeg12_exit,
 		.run = aml_mpeg12_dec_run,
+	},
+	[CODEC_TYPE_MJPEG] = {
+		.init = aml_mjpeg_init,
+		.exit = aml_mjpeg_exit,
+		.run = aml_mjpeg_dec_run,
 	},
 };
 

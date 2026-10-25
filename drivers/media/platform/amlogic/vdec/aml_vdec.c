@@ -90,6 +90,9 @@ static const struct aml_dec_type dec_type_name[] = {
 	}, {
 		.codec_type = CODEC_TYPE_MPEG2,
 		.name = "MPEG2",
+	}, {
+		.codec_type = CODEC_TYPE_MJPEG,
+		.name = "MJPEG",
 	},
 };
 
