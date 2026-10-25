@@ -13,6 +13,7 @@
 #include "aml_vdec_hw.h"
 #include "aml_vdec_platform.h"
 #include "aml_vdec_tee_fw.h"
+#include "hevc.h"
 
 #define VCODEC_DRV_NAME "aml-vdec-drv"
 
@@ -112,7 +113,19 @@ static const struct aml_vdec_v4l2_ctrl controls[] = {
 		.cfg = {
 			.id = V4L2_CID_STATELESS_MPEG2_QUANTISATION,
 		},
-	},};
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.cfg = {
+			.id = V4L2_CID_AML_HEVC_REFS,
+			.name = "HEVC Reference Lists",
+			.type = V4L2_CTRL_TYPE_INTEGER,
+			.min = S32_MIN,
+			.max = S32_MAX,
+			.step = 1,
+			.dims = { AML_HEVC_REFS_LEN },
+		},
+	}
+};
 
 static const struct aml_dec_type dec_type_name[] = {
 	{
@@ -124,6 +137,9 @@ static const struct aml_dec_type dec_type_name[] = {
 	}, {
 		.codec_type = CODEC_TYPE_VP9,
 		.name = "VP9",
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.name = "HEVC",
 	}, {
 		.codec_type = CODEC_TYPE_MPEG2,
 		.name = "MPEG2",

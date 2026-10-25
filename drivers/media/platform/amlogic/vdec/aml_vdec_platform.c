@@ -8,6 +8,7 @@
 #include "h264.h"
 #include "av1.h"
 #include "vp9.h"
+#include "hevc.h"
 #include "mpeg12.h"
 #include "mjpeg.h"
 
@@ -41,6 +42,17 @@ static struct aml_video_fmt aml_s4_video_formats[] = {
 		.align = 64,
 		.is_10_bit_support = 0,
 		.codec_type = CODEC_TYPE_VP9,
+		.num_planes = 1,
+		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_4K_MAX_W, 2,
+			AML_VDEC_MIN_H, AML_VDEC_4K_MAX_H, 2},
+	},
+	{
+		.name = "HEVC",
+		.fourcc = V4L2_PIX_FMT_HEVC_SLICE,
+		.type = AML_FMT_DEC,
+		.align = 64,
+		.is_10_bit_support = 0,
+		.codec_type = CODEC_TYPE_HEVC,
 		.num_planes = 1,
 		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_4K_MAX_W, 2,
 			AML_VDEC_MIN_H, AML_VDEC_4K_MAX_H, 2},
@@ -136,6 +148,11 @@ const struct aml_codec_ops aml_S4_dec_ops[] = {
 		.init = aml_vp9_init,
 		.exit = aml_vp9_exit,
 		.run = aml_vp9_dec_run,
+	},
+	[CODEC_TYPE_HEVC] = {
+		.init = aml_hevc_init,
+		.exit = aml_hevc_exit,
+		.run = aml_hevc_dec_run,
 	},
 	[CODEC_TYPE_MPEG2] = {
 		.init = aml_mpeg12_init,
