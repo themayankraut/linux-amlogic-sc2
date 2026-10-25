@@ -26,8 +26,8 @@ static struct aml_video_fmt aml_s4_video_formats[] = {
 		.align = 64,
 		.codec_type = CODEC_TYPE_FRAME,
 		.num_planes = 2,
-		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_1080P_MAX_W, 2,
-			AML_VDEC_MIN_H, AML_VDEC_1080P_MAX_H, 2},
+		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_4K_MAX_W, 2,
+			AML_VDEC_MIN_H, AML_VDEC_4K_MAX_H, 2},
 	},
 	{
 		.name = "NV21",
@@ -36,8 +36,8 @@ static struct aml_video_fmt aml_s4_video_formats[] = {
 		.align = 64,
 		.codec_type = CODEC_TYPE_FRAME,
 		.num_planes = 1,
-		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_1080P_MAX_W, 2,
-			AML_VDEC_MIN_H, AML_VDEC_1080P_MAX_H, 2},
+		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_4K_MAX_W, 2,
+			AML_VDEC_MIN_H, AML_VDEC_4K_MAX_H, 2},
 	},
 	{
 		.name = "NV12M",
@@ -46,9 +46,20 @@ static struct aml_video_fmt aml_s4_video_formats[] = {
 		.align = 64,
 		.codec_type = CODEC_TYPE_FRAME,
 		.num_planes = 2,
-		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_1080P_MAX_W, 2,
-			AML_VDEC_MIN_H, AML_VDEC_1080P_MAX_H, 2},
+		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_4K_MAX_W, 2,
+			AML_VDEC_MIN_H, AML_VDEC_4K_MAX_H, 2},
 
+	},
+	{
+		/* planar 4:2:0, only what the MJPEG microcode writes */
+		.name = "YUV420",
+		.fourcc = V4L2_PIX_FMT_YUV420,
+		.type = AML_FMT_FRAME,
+		.align = 64,
+		.codec_type = CODEC_TYPE_FRAME,
+		.num_planes = 1,
+		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_4K_MAX_W, 2,
+			AML_VDEC_MIN_H, AML_VDEC_4K_MAX_H, 2},
 	},
 	{
 		.name = "NV12",
@@ -57,8 +68,8 @@ static struct aml_video_fmt aml_s4_video_formats[] = {
 		.align = 64,
 		.codec_type = CODEC_TYPE_FRAME,
 		.num_planes = 1,
-		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_1080P_MAX_W, 2,
-			AML_VDEC_MIN_H, AML_VDEC_1080P_MAX_H, 2},
+		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_4K_MAX_W, 2,
+			AML_VDEC_MIN_H, AML_VDEC_4K_MAX_H, 2},
 	},
 };
 

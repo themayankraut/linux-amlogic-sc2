@@ -51,6 +51,20 @@ void dos_enable(struct aml_vdec_hw *hw)
 	regmap_update_bits(hw->map[DOS_BUS], MDEC_PIC_DC_CTRL, (1 << 31), 0);
 }
 
+/*
+ * dos_enable() opens DOS_GCLK_EN0 and GCLK_EN, which are the legacy VDEC-1
+ * gates; the HEVC/AV1 core has its own gate in DOS_GCLK_EN3 and nothing had
+ * ever opened it.  Measured on a live board: with the HEVC power domain up and
+ * hevcf running at 800 MHz, DOS_GCLK_EN3 still read 0, and asking secure world
+ * to write microcode into that core hung the board with no oops and no console
+ * output at all.  The register itself is plain read/write once the domain is
+ * powered, and so is HEVC_ASSIST_SCRATCH_0.
+ */
+void dos_enable_hevc(struct aml_vdec_hw *hw)
+{
+	regmap_write(hw->map[DOS_BUS], DOS_GCLK_EN3, 0xffffffff);
+}
+
 void aml_vdec_reset_core(struct aml_vdec_hw *hw)
 {
 	unsigned int mask = 0;
@@ -137,8 +151,8 @@ static int vdec_clock_gate_init(struct aml_vdec_hw *hw)
 	return devm_clk_bulk_get(hw->dev, CLK_MAX, hw->gates);
 }
 
-static struct clk_bulk_data *vdec_get_clk_by_name(struct aml_vdec_hw *hw,
-						  const char *name)
+struct clk_bulk_data *vdec_get_clk_by_name(struct aml_vdec_hw *hw,
+					   const char *name)
 {
 	int i;
 
@@ -249,6 +263,14 @@ static void dos_local_config(struct aml_vdec_hw *hw, bool is_on, int id)
 	dev_dbg(hw->dev, "%s end, id %d, is_on %d\n", __func__, id, is_on);
 }
 
+/*
+ * The core clock rates come from assigned-clock-rates in the device tree.
+ * hevcf_rate overrides the HEVC core's for testing.
+ */
+static ulong hevcf_rate;
+module_param(hevcf_rate, ulong, 0444);
+MODULE_PARM_DESC(hevcf_rate, "Override the HEVC core clock in Hz (0 = device tree)");
+
 static void pm_vdec_power_domain_power_on(struct aml_vdec_hw *hw, int id)
 {
 	const struct power_manager_s *pm = hw->pm;
@@ -262,10 +284,10 @@ static void pm_vdec_power_domain_power_on(struct aml_vdec_hw *hw, int id)
 
 	if (gate_node) {
 		clk_prepare_enable(gate_node->clk);
-		if (id == VDEC) {
-			clk_set_rate(gate_node->clk, 499999992);
-			dev_dbg(hw->dev, "after set, vdec clock is %lu Hz\n",
-				clk_get_rate(gate_node->clk));
+		if (id == HVDEC && hevcf_rate) {
+			clk_set_rate(gate_node->clk, hevcf_rate);
+			dev_info(hw->dev, "hevcf %lu Hz\n",
+				 clk_get_rate(gate_node->clk));
 		}
 		dev_dbg(hw->dev, "the %-15s clock on\n", gate_node->id);
 	} else {
@@ -364,6 +386,91 @@ int vdec_enable(struct aml_vdec_hw *hw)
 	return 0;
 }
 
+/*
+ * The HEVC core is a second, independent power domain with its own clock
+ * ("hevcf") and its own reset in DOS_SW_RESET3.  Nothing in this driver decodes
+ * on it yet; it is powered only so secure world has somewhere to put the
+ * microcode when the AV1/HEVC load is probed.
+ */
+int hvdec_enable(struct aml_vdec_hw *hw)
+{
+	vdec_poweron(hw, HVDEC);
+
+	return 0;
+}
+
+int hvdec_disable(struct aml_vdec_hw *hw)
+{
+	vdec_poweroff(hw, HVDEC);
+
+	return 0;
+}
+
+/*
+ * VP9 and AV1 share the HEVC core, and once one of them has run the other
+ * cannot: it loads, parses a header and never completes a picture.  Putting
+ * back every register the other codec changed does not help, reloading the
+ * module does - and what a reload does that nothing else here does is power
+ * the core's internal memories down and up.  hvdec_disable() cannot be used
+ * for that: hvdec_enable() runs for every frame and only counts, so the core
+ * never actually goes off.  Cycle the memories and reset the core directly,
+ * on a switch only, leaving the power domain, the clock and secure world
+ * alone.
+ */
+int hvdec_switch_codec(struct aml_vdec_hw *hw, int codec)
+{
+	if (hw->hevc_dirty || (hw->hevc_codec && hw->hevc_codec != codec)) {
+		dev_info(hw->dev, "HEVC core: %s, cycling core memories\n",
+			 hw->hevc_dirty ? "left dirty" : "codec switch");
+		mutex_lock(&hw->pm_mutex);
+		dos_local_config(hw, 0, HVDEC);
+		dos_local_config(hw, 1, HVDEC);
+		mutex_unlock(&hw->pm_mutex);
+		hw->hevc_fw = 0;
+	}
+	hw->hevc_codec = codec;
+	hw->hevc_dirty = false;
+	return 0;
+}
+
+/*
+ * Load a microcode into the HEVC core through secure world, unless it is
+ * already there. Every decoder context used to load it again, and a browser
+ * opens a new context for every seek, quality switch or advert: after a few
+ * hundred loads the secure loader answers with TEEC_ERROR_BAD_STATE and
+ * stays there until the next power cycle. The image survives in the core
+ * until hvdec_switch_codec() cycles the memories.
+ */
+int hevc_load_fw(struct aml_vdec_hw *hw, int codec, u32 format, u32 core,
+		 const char *name)
+{
+	int ret, sm_ret = 0;
+
+	/*
+	 * Halt the AMRISC in any case: the previous context may have left it
+	 * running, and the decoder start below expects it stopped.
+	 */
+	regmap_write(hw->map[DOS_BUS], HEVC_MPSR, 0);
+	regmap_write(hw->map[DOS_BUS], HEVC_CPSR, 0);
+
+	if (hw->hevc_fw == codec)
+		return 0;
+
+	regmap_write(hw->map[DOS_BUS], DOS_SW_RESET3, HEVC_LOAD_RESET_MASK);
+	regmap_write(hw->map[DOS_BUS], DOS_SW_RESET3, 0);
+
+	ret = meson_sm_call(hw->sec_fw, SM_LOAD_VIDEO_FW, &sm_ret, format, core,
+			    0, 0, 0);
+	if (ret < 0 || sm_ret) {
+		dev_err(hw->dev, "%s: microcode load failed %d/%d\n", name, ret,
+			sm_ret);
+		hw->hevc_fw = 0;
+		return -EIO;
+	}
+	hw->hevc_fw = codec;
+	return 0;
+}
+
 int vdec_disable(struct aml_vdec_hw *hw)
 {
 	vdec_poweroff(hw, VDEC);
@@ -381,6 +488,40 @@ static const struct power_manager_s pm[] = {
 		.power_state = pm_vdec_power_domain_power_state,
 	},
 };
+
+static irqreturn_t hevc_irq_handler(int irq, void *priv)
+{
+	struct aml_vdec_hw *hw = priv;
+	int n;
+
+	hw->hevc_irq_status = read_dos_reg(hw, HEVC_ASSIST_SCRATCH_0);
+	regmap_write(hw->map[DOS_BUS], HEVC_ASSIST_MBOX0_CLR_REG, 1);
+
+	n = atomic_inc_return(&hw->hevc_irq_count);
+	if (hw->hevc_irq_thread_fn)
+		return IRQ_WAKE_THREAD;
+
+	/*
+	 * Runaway guard for the probe path, which has no state machine to end
+	 * a decode.  It must not apply once a real handler is driving the
+	 * core: a stream produces a few interrupts per picture, so masking the
+	 * mailbox at a fixed count silently stops decoding part way through.
+	 */
+	if (n > 64)
+		regmap_write(hw->map[DOS_BUS], HEVC_ASSIST_MBOX0_MASK, 0);
+
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t hevc_irq_thread(int irq, void *priv)
+{
+	struct aml_vdec_hw *hw = priv;
+
+	if (hw->hevc_irq_thread_fn)
+		return hw->hevc_irq_thread_fn(irq, hw->hevc_priv);
+
+	return IRQ_HANDLED;
+}
 
 static irqreturn_t vdec_irq_handler(int irq, void *priv)
 {
@@ -444,6 +585,25 @@ int dev_request_hw_resources(void *priv)
 	pdev = dev->plat_dev;
 	hw = dev->dec_hw;
 	hw->dev = &pdev->dev;
+
+	/*
+	 * The HEVC/AV1 core signals on its own interrupt (IRQ_HVDEC, the first
+	 * entry in the DT, GIC SPI 91) through mailbox 0.  Nothing decodes on
+	 * that core yet, so this handler only acknowledges and counts - it is
+	 * how the microcode's replies are observed at all.  If it ever storms,
+	 * the mask is dropped rather than letting it wedge the board.
+	 */
+	hw->hevc_irq = platform_get_irq(pdev, IRQ_HVDEC);
+	if (hw->hevc_irq >= 0) {
+		atomic_set(&hw->hevc_irq_count, 0);
+		ret = devm_request_threaded_irq(&pdev->dev, hw->hevc_irq,
+						hevc_irq_handler,
+						hevc_irq_thread,
+						IRQF_ONESHOT, "aml-hevc", hw);
+		if (ret)
+			dev_warn(&pdev->dev, "hevc irq %d request failed (%d)\n",
+				 hw->hevc_irq, ret);
+	}
 
 	hw->dec_irq = platform_get_irq(pdev, IRQ_VDEC);
 	if (hw->dec_irq < 0) {
@@ -514,7 +674,9 @@ int dev_request_hw_resources(void *priv)
 
 	ret = aml_tee_fw_preload(hw);
 	if (ret)
-		return ret;
+		dev_warn(&pdev->dev,
+			 "TEE firmware preload failed (%d), continuing in case secure world already holds the ucode\n",
+			 ret);
 
 	dev_dbg(&pdev->dev, "##Amlogic hw resource init OK##\n");
 

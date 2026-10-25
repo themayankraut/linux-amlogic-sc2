@@ -173,5 +173,29 @@
 #define DOS_GCLK_EN3                 REG_ALIGN(0x3f35)
 #define DOS_HEVC_INT_EN              REG_ALIGN(0x3f36)
 
+/*
+ * The HEVC/AV1 core mirrors the legacy VDEC-1 register layout 0x3000 words
+ * higher: MPSR 0x0301 -> HEVC_MPSR 0x3301, IMEM_DMA_CTRL 0x0340 ->
+ * HEVC_IMEM_DMA_CTRL 0x3340.  Its scratch file sits in the ASSIST block at
+ * 0x30c0 rather than in MDEC.  Nothing decodes on this core yet; these exist so
+ * its power/clock state can be measured before secure world is asked to write
+ * microcode into it.
+ */
+/*
+ * Mailbox 0 is the one the AV1 microcode signals on; mainline's older HEVC/VP9
+ * support uses mailbox 1 instead, so its hevc_regs.h only names that pair.  The
+ * spacing matches the legacy VDEC-1 assist block exactly (0x0075/0x0076 there),
+ * and mainline's HEVC_ASSIST_MBOX1_CLR_REG 0xc1d4 -> word 0x3075 confirms it.
+ */
+#define HEVC_ASSIST_MBOX0_IRQ_REG    REG_ALIGN(0x3070)
+#define HEVC_ASSIST_MBOX0_CLR_REG    REG_ALIGN(0x3071)
+#define HEVC_ASSIST_MBOX0_MASK       REG_ALIGN(0x3072)
+#define HEVC_ASSIST_SCRATCH_0        REG_ALIGN(0x30c0)
+#define HEVC_ASSIST_SCRATCH_1        REG_ALIGN(0x30c1)
+#define HEVC_MPC_E                   REG_ALIGN(0x3308)
+#define HEVC_MPSR                    REG_ALIGN(0x3301)
+#define HEVC_CPSR                    REG_ALIGN(0x3321)
+#define HEVC_IMEM_DMA_CTRL           REG_ALIGN(0x3340)
+
 #endif
 

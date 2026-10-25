@@ -2,6 +2,7 @@
 /*
  * Copyright (C) 2025 Amlogic, Inc. All rights reserved
  */
+#include <linux/arm-smccc.h>
 #include <linux/tee_drv.h>
 #include <linux/firmware.h>
 
@@ -9,12 +10,40 @@
 #include "aml_vdec_drv.h"
 
 #define VIDEO_DEC_H264_MULTI	15
+#define VIDEO_DEC_MPEG12_MULTI	0x4d31324d	/* "M12M" */
+#define VIDEO_DEC_MJPEG_MULTI	6
+#define VIDEO_DEC_MPEG4_5_MULTI	0x4d34354d	/* "M45M" */
+
+/*
+ * Newer formats are not small enum values at all - Amlogic switched to
+ * four-character constants somewhere around G12.  The numbers below were read
+ * out of the vendor's own binaries rather than guessed:
+ *
+ *   - firmware.ko carries format_name[], an array of { u32 format;
+ *     const char *name; } at .rodata+0xb38.  It gives h264_multi = 15 (which
+ *     matches what this driver already uses, so the table is trustworthy) and
+ *     av1_mmu = 0x4156314d.
+ *   - decoder_common.ko's optee_load_fw() maps a microcode name onto the pair
+ *     that goes to secure world.  Its AV1 case is literally
+ *     tee_load_video_fw(0x4156314d, 2), so the AV1 microcode belongs to core 2,
+ *     not to the legacy core this driver drives today.
+ *
+ * Both modules come from this box's own stock image (fw_extract/vmods/).
+ */
+#define VIDEO_DEC_AV1_MMU	0x4156314d	/* 'M1VA' */
 
 #define CORE_VDEC_LEGENCY	0
+#define CORE_VDEC_HEVC		2
 
 #define FIRMWARE_PATH		"video_ucode.bin"
 #define ONCE_SENT_SIZE		(1024 * 128)
-#define UCODE_HEADER_SIZE	(1024 * 32)
+
+/*
+ * Size of the RSA signature the ucode container carries in front of its "KCAP"
+ * payload.  The TA is told about it at session open; the blob itself is sent
+ * whole, signature included.
+ */
+#define UCODE_SIGNATURE_SIZE	256
 
 #define TEEC_SUCCESS		0x0
 #define TEEC_ERROR_BUSY	0xffff000d
@@ -24,6 +53,23 @@
 #define TEE_SMC_LOAD_VIDEO_FW \
 	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_32, \
 			ARM_SMCCC_OWNER_TRUSTED_OS, TEE_SMC_FUNCID_LOAD_VIDEO_FW)
+
+/*
+ * Amlogic's secure OS refuses to load any TA from the REE filesystem until the
+ * normal world says it has finished booting - it answers every open with
+ * TEE_ERROR_ITEM_NOT_FOUND and prints
+ *
+ *   ta_open:202 ree system is not ready, ta can not be loaded.
+ *
+ * on the secure console.  The vendor kernel signals this from
+ * drivers/amlogic/tee/tee.c through the write-only sysfs attribute
+ * /sys/class/tee/sys_boot_complete; the SMC behind it is all it does.
+ */
+#define TEE_SMC_FUNCID_SYS_BOOT_COMPLETE	0xE060
+#define TEE_SMC_SYS_BOOT_COMPLETE \
+	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_32, \
+			ARM_SMCCC_OWNER_TRUSTED_OS, \
+			TEE_SMC_FUNCID_SYS_BOOT_COMPLETE)
 
 #define PTA_LOAD_FW UUID_INIT(0x526fc4fc, 0x7ee6, 0x4a12, \
 			0x96, 0xe3, 0x83, 0xda, 0x95, 0x65, 0xbc, 0xe8)
@@ -51,8 +97,11 @@ static void prepare_tee_grgs(size_t firmware_size, struct tee_param *param0,
 
 	param0[0].attr = TEE_IOCTL_PARAM_ATTR_TYPE_VALUE_INPUT;
 	param0[0].u.value.a = firmware_size;
+	param0[0].u.value.b = 0;
 
 	param0[1].attr = TEE_IOCTL_PARAM_ATTR_TYPE_VALUE_INPUT;
+	param0[1].u.value.a = 0;
+	param0[1].u.value.b = UCODE_SIGNATURE_SIZE;
 
 	param0[2].attr = TEE_IOCTL_PARAM_ATTR_TYPE_NONE;
 	param0[3].attr = TEE_IOCTL_PARAM_ATTR_TYPE_NONE;
@@ -152,6 +201,15 @@ int load_firmware(struct aml_vdec_hw *hw, u32 type)
 		dev_info(hw->dev, "codec type %d invalid\n", type);
 		return ret;
 	}
+	/*
+	 * AV1 loads its own microcode from aml_av1_dec_run(), because the load
+	 * must happen after the HEVC core is powered and clocked - issuing
+	 * SM_LOAD_VIDEO_FW at an unpowered core hangs the board hard enough
+	 * that SysRq cannot recover it, and device_run() gets here first.
+	 */
+	if (type == CODEC_TYPE_AV1 || type == CODEC_TYPE_VP9 ||
+	    type == CODEC_TYPE_HEVC)
+		return 0;
 	video_fw = &firmware[type];
 
 	meson_sm_call(hw->sec_fw, SM_LOAD_VIDEO_FW, &ret,
@@ -174,18 +232,21 @@ static int get_firmware(const char *path, void **data, size_t *size)
 	if (ret)
 		return ret;
 
-	/* get rid of the first 32K bytes plaintext */
-	buf = kzalloc((fw->size - UCODE_HEADER_SIZE), GFP_KERNEL);
+	/*
+	 * The whole container goes to the TA, signature first - that is what
+	 * the vendor's own loader (libtee_load_video_fw.so, load_sec_firmware)
+	 * does.  Stripping a header here makes the TA reject the blob.
+	 */
+	buf = kmemdup(fw->data, fw->size, GFP_KERNEL);
 	if (!buf) {
 		release_firmware(fw);
 		return -ENOMEM;
 	}
 
-	memcpy(buf, fw->data + UCODE_HEADER_SIZE, fw->size - UCODE_HEADER_SIZE);
+	*size = fw->size;
 	release_firmware(fw);
 
 	*data = buf;
-	*size = fw->size - UCODE_HEADER_SIZE;
 
 	return 0;
 }
@@ -228,9 +289,25 @@ free_firmware:
 	return ret;
 }
 
+/*
+ * Open the gate described at TEE_SMC_SYS_BOOT_COMPLETE.  Harmless to repeat -
+ * secure world latches the flag on the first call.
+ */
+static void tee_sys_boot_complete(struct aml_vdec_hw *hw)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(TEE_SMC_SYS_BOOT_COMPLETE, 0, 0, 0, 0, 0, 0, 0, &res);
+	if (res.a0)
+		dev_info(hw->dev, "TEE sys_boot_complete returned 0x%lx\n",
+			 res.a0);
+}
+
 int aml_tee_fw_preload(struct aml_vdec_hw *hw)
 {
 	int ret;
+
+	tee_sys_boot_complete(hw);
 
 	ret = pass_firmware_to_tee(hw);
 	if (ret)

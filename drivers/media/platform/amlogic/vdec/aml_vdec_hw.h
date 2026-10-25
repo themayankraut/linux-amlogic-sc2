@@ -7,6 +7,8 @@
 #define _AML_VDEC_HW_H_
 
 #include <linux/module.h>
+#include <linux/dma-mapping.h>
+#include <media/videobuf2-dma-contig.h>
 #include <linux/clk.h>
 #include <linux/platform_device.h>
 #include <linux/of.h>
@@ -115,6 +117,7 @@ struct aml_vdec_hw {
 	struct platform_device *pdev;
 	struct device *dev;
 	struct regmap *map[MAX_REG_BUS];
+	/* protects power-domain and clock state */
 	struct mutex pm_mutex;
 	struct meson_canvas *canvas;
 	struct meson_sm_firmware *sec_fw;
@@ -122,7 +125,35 @@ struct aml_vdec_hw {
 	struct aml_vdec_hw_ops hw_ops;
 	struct clk_bulk_data gates[CLK_MAX];
 	int dec_irq;
+	int hevc_irq;
+	atomic_t hevc_irq_count;
+	u32 hevc_irq_status;
+	/*
+	 * Optional threaded handler for the HEVC/AV1 core.  The AV1 state
+	 * machine allocates DMA memory while configuring a picture, so it
+	 * cannot run in hard interrupt context.  When this is NULL the hard
+	 * handler just counts interrupts, which is what the probe harness
+	 * polls for.
+	 */
+	irqreturn_t (*hevc_irq_thread_fn)(int irq, void *priv);
+	void *hevc_priv;
 	void *curr_ctx;
+	/* Codec whose microcode the HEVC core last ran; 0 when none yet. */
+	int hevc_codec;
+	/*
+	 * Codec whose microcode is loaded into the HEVC core right now; 0 when
+	 * none or when the core memories were cycled since.
+	 */
+	int hevc_fw;
+	/*
+	 * The core is in a state the next session cannot start from: a decode
+	 * timed out, or a 10-bit stream ran.  The next start cycles the core
+	 * memories, as a codec switch does.
+	 */
+	bool hevc_dirty;
+	void *ucode_vaddr;
+	dma_addr_t ucode_paddr;
+	u32 ucode_type;
 };
 
 /**
@@ -149,9 +180,42 @@ struct aml_vdec_hw *vdec_get_hw(void *priv);
 u32 read_dos_reg(struct aml_vdec_hw *hw, u32 reg_addr);
 int vdec_enable(struct aml_vdec_hw *hw);
 int vdec_disable(struct aml_vdec_hw *hw);
+struct clk_bulk_data *vdec_get_clk_by_name(struct aml_vdec_hw *hw,
+					   const char *name);
+int hvdec_enable(struct aml_vdec_hw *hw);
+int hvdec_disable(struct aml_vdec_hw *hw);
+int hvdec_switch_codec(struct aml_vdec_hw *hw, int codec);
+int hevc_load_fw(struct aml_vdec_hw *hw, int codec, u32 format, u32 core,
+		 const char *name);
 void dos_enable(struct aml_vdec_hw *hw);
+void dos_enable_hevc(struct aml_vdec_hw *hw);
 void aml_start_vdec_hw(struct aml_vdec_hw *hw);
 void aml_stop_vdec_hw(struct aml_vdec_hw *hw);
 void aml_vdec_reset_core(struct aml_vdec_hw *hw);
+
+/*
+ * The CPU wrote a decoded picture into a capture buffer.  A buffer the client
+ * asked to be cacheable (V4L2_MEMORY_FLAG_NON_COHERENT) still has it in dirty
+ * cache lines, which vb2 would invalidate on dequeue: write them back first.
+ */
+static inline void aml_vdec_dst_cpu_written(struct device *dev,
+					    struct vb2_buffer *vb)
+{
+	unsigned int i;
+
+	if (!vb->vb2_queue->non_coherent_mem)
+		return;
+	for (i = 0; i < vb->num_planes; i++)
+		dma_sync_single_for_device(dev,
+					   vb2_dma_contig_plane_dma_addr(vb, i),
+					   vb2_plane_size(vb, i), DMA_TO_DEVICE);
+}
+
+/*
+ * DOS_SW_RESET3 bits pulsed before a new microcode is handed to the HEVC
+ * core.  The two AMRISC CPU resets alone are not enough when the core was
+ * running a different codec's microcode.
+ */
+#define HEVC_LOAD_RESET_MASK	(BIT(12) | BIT(11))
 
 #endif

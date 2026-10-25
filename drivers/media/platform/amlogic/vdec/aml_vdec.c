@@ -66,8 +66,7 @@ static const struct aml_vdec_v4l2_ctrl controls[] = {
 			.max = V4L2_MPEG_VIDEO_H264_PROFILE_HIGH,
 			.def = V4L2_MPEG_VIDEO_H264_PROFILE_MAIN,
 		},
-	}
-};
+	},};
 
 static const struct aml_dec_type dec_type_name[] = {
 	{
@@ -130,23 +129,46 @@ static void m2mops_vdec_device_run(void *m2m_priv)
 	/* incase of bus hang in stop_streaming */
 	ctx->dos_clk_en = 1;
 
-	if (ctx->curr_dec_type == CODEC_TYPE_H264)
+	if (ctx->curr_dec_type == CODEC_TYPE_H264 ||
+	    ctx->curr_dec_type == CODEC_TYPE_MPEG2 ||
+	    ctx->curr_dec_type == CODEC_TYPE_MJPEG ||
+	    ctx->curr_dec_type == CODEC_TYPE_MPEG4)
 		aml_vdec_reset_core(dev->dec_hw);
 
 	if (load_firmware(dev->dec_hw, ctx->curr_dec_type) < 0)
 		goto err_cancel_job;
 
+	ctx->job_finished = false;
 	ret = ctx->codec_ops->run(ctx);
 
 	v4l2_m2m_buf_copy_metadata(src_buf, dst_buf);
-	if (src_req)
+	/*
+	 * AV1 completes the request itself, in its interrupt handler, before
+	 * the buffer is done - by the time run() returns here the job has
+	 * already finished and the request with it.
+	 */
+	if (src_req && ctx->curr_dec_type != CODEC_TYPE_AV1 &&
+	    ctx->curr_dec_type != CODEC_TYPE_VP9 &&
+	    ctx->curr_dec_type != CODEC_TYPE_HEVC &&
+	    ctx->curr_dec_type != CODEC_TYPE_MJPEG)
 		v4l2_ctrl_request_complete(src_req, &ctx->ctrl_handler);
-	if (ret < 0)
+	/*
+	 * Only cancel a job that is still running: a codec that finished it in
+	 * its own interrupt handler must not finish it twice.
+	 */
+	if (ret < 0 && !ctx->job_finished)
 		goto err_cancel_job;
 
 	return;
 
 err_cancel_job:
+	/*
+	 * Whatever went wrong, the request must not be left incomplete or the
+	 * client waits for it forever.  AV1 completes it in its own done path
+	 * on success, so this only covers the paths that never got there.
+	 */
+	if (src_req)
+		v4l2_ctrl_request_complete(src_req, &ctx->ctrl_handler);
 	v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx,
 					 VB2_BUF_STATE_ERROR);
 }
@@ -273,9 +295,6 @@ static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
 	if (V4L2_TYPE_IS_OUTPUT(type)) {
 		pix_mp->num_planes = dec_fmt->num_planes;
 		pix_mp->pixelformat = dec_fmt->fourcc;
-		if (!pix_mp->plane_fmt[0].sizeimage)
-			pix_mp->plane_fmt[0].sizeimage =
-			    (pix_mp->height * pix_mp->width * 3) / 2;
 	}
 
 	align = ctx->dev->pvdec_data->dec_fmt->align;
@@ -284,6 +303,26 @@ static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
 
 	v4l2_apply_frmsize_constraints(&pix_mp->width, &pix_mp->height,
 				       &dec_fmt->stepwise);
+
+	/*
+	 * The bitstream buffer has to be sized from the dimensions the driver
+	 * settled on, not the ones userspace asked for: a client that
+	 * negotiates before it knows the picture size passes zeroes, and
+	 * sizing from those gives a zero-length buffer that no pool can
+	 * allocate.  AV1 also gets a floor, because a single temporal unit -
+	 * a key frame in particular - can be larger than a raw frame of the
+	 * same nominal size once the picture is small.
+	 */
+	if (V4L2_TYPE_IS_OUTPUT(type) && !pix_mp->plane_fmt[0].sizeimage) {
+		u32 size = (pix_mp->height * pix_mp->width * 3) / 2;
+
+		if ((dec_fmt->fourcc == V4L2_PIX_FMT_AV1_FRAME ||
+		     dec_fmt->fourcc == V4L2_PIX_FMT_VP9_FRAME ||
+		     dec_fmt->fourcc == V4L2_PIX_FMT_HEVC_SLICE) &&
+		    size < SZ_1M)
+			size = SZ_1M;
+		pix_mp->plane_fmt[0].sizeimage = size;
+	}
 	dev_dbg(&ctx->dev->plat_dev->dev,
 		"%s type %d four_cc %d pix_mp->width %d pix_mp->height %d\n",
 		__func__, type, dec_fmt->fourcc, pix_mp->width, pix_mp->height);
@@ -600,8 +639,14 @@ static int vb2ops_vdec_buf_prepare(struct vb2_buffer *vb)
 
 	for (i = 0; i < pix_fmt->num_planes; i++) {
 		sizeimage = pix_fmt->plane_fmt[i].sizeimage;
-		if (vb2_plane_size(vb, i) < sizeimage)
+		if (vb2_plane_size(vb, i) < sizeimage) {
+			dev_err_ratelimited(&ctx->dev->plat_dev->dev,
+					    "buf_prepare: type %d plane %d is %lu bytes, format wants %u (%ux%u)\n",
+				vb->vb2_queue->type, i,
+				vb2_plane_size(vb, i), sizeimage,
+				pix_fmt->width, pix_fmt->height);
 			return -EINVAL;
+		}
 
 		if (V4L2_TYPE_IS_CAPTURE(vb->type)) {
 			vb2_set_plane_payload(vb, i,
@@ -709,6 +754,8 @@ int aml_vdec_queue_init(void *priv, struct vb2_queue *src_vq,
 	src_vq->lock = &ctx->v4l2_intf_lock;
 	src_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
 	src_vq->supports_requests = true;
+	/* MPEG-2 field pairs decode into one held capture buffer */
+	src_vq->subsystem_flags |= VB2_V4L2_FL_SUPPORTS_M2M_HOLD_CAPTURE_BUF;
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	ret = vb2_queue_init(src_vq);
 	if (ret) {
@@ -725,6 +772,13 @@ int aml_vdec_queue_init(void *priv, struct vb2_queue *src_vq,
 	dst_vq->lock = &ctx->v4l2_intf_lock;
 	dst_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+	/*
+	 * Cacheable capture buffers: a coherent allocation is mapped uncached
+	 * into userspace, and reading a decoded frame back (vaGetImage, ffmpeg
+	 * hwdownload) then crawls.  A client asks for cacheable buffers with
+	 * V4L2_MEMORY_FLAG_NON_COHERENT; vb2 cleans/invalidates around each job.
+	 */
+	dst_vq->allow_cache_hints = 1;
 	ret = vb2_queue_init(dst_vq);
 	if (ret) {
 		v4l2_info(&dev->v4l2_dev,

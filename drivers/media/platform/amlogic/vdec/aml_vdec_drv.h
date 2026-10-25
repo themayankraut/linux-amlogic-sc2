@@ -22,6 +22,12 @@
 #define AML_VDEC_MIN_H    64U
 #define AML_VDEC_1080P_MAX_H  1088U
 #define AML_VDEC_1080P_MAX_W  1920U
+/*
+ * The S905W2 decodes 4K.  AV1 goes up to the microcode's 4096x2304 working-set
+ * size; the other codecs keep the 1080p ceiling until they are tested there.
+ */
+#define AML_VDEC_4K_MAX_H     2304U
+#define AML_VDEC_4K_MAX_W     4096U
 
 struct aml_vdec_ctx;
 /**
@@ -37,6 +43,12 @@ enum aml_fmt_type {
  */
 enum aml_codec_type {
 	CODEC_TYPE_H264 = 0,
+	CODEC_TYPE_AV1,
+	CODEC_TYPE_VP9,
+	CODEC_TYPE_HEVC,
+	CODEC_TYPE_MPEG2,
+	CODEC_TYPE_MJPEG,
+	CODEC_TYPE_MPEG4,
 	CODEC_TYPE_FRAME,
 };
 
@@ -94,6 +106,7 @@ struct aml_vdec_dev {
 	struct aml_vdec_hw *dec_hw;
 	const struct aml_dev_platform_data *pvdec_data;
 
+	/* video_device lock: serialises ioctls, open and release */
 	struct mutex dev_mutex;
 	struct file *filp;
 };
@@ -125,6 +138,7 @@ struct dec_pic_info {
  * @v4l2_intf_lock: Mutex lock for v4l2 interface.
  * @codec_ops: Codec operation functions. See struct aml_codec_ops.
  * @int_cond: Variable used by the waitqueue.
+ * @job_finished: The m2m job was already finished by the codec's own path.
  * @queue: Waitqueue to wait for the current decode context finish.
  * @pix_fmt: To store the V4L2 pixel format.
  * @dec_fmt: To describe the decoding format supported by hardware platform.
@@ -140,10 +154,17 @@ struct aml_vdec_ctx {
 	struct v4l2_fh fh;
 	struct v4l2_m2m_ctx *m2m_ctx;
 	struct v4l2_ctrl_handler ctrl_handler;
+	/* vb2/m2m queue lock for this context */
 	struct mutex v4l2_intf_lock;
 
 	const struct aml_codec_ops *codec_ops;
 	int int_cond;
+	/*
+	 * Set by whatever path calls v4l2_m2m_buf_done_and_job_finish(), so
+	 * device_run() knows the buffers have already gone back to userspace
+	 * and must not be touched or finished a second time.
+	 */
+	bool job_finished;
 	wait_queue_head_t queue;
 	struct v4l2_pix_format_mplane pix_fmt[2];
 	struct aml_video_fmt dec_fmt[2];
