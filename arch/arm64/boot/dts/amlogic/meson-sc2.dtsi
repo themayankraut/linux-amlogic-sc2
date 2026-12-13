@@ -310,6 +310,24 @@
 					};
 				};
 
+				hdmitx_ddc_pins: hdmitx-ddc-pins {
+					mux {
+						groups = "hdmitx_sda",
+							 "hdmitx_sck";
+						function = "hdmitx";
+						bias-disable;
+						drive-strength-microamp = <4000>;
+					};
+				};
+
+				hdmitx_hpd_pins: hdmitx-hpd-pins {
+					mux {
+						groups = "hdmitx_hpd_in";
+						function = "hdmitx";
+						bias-disable;
+					};
+				};
+
 				pwm_e_pins: pwm-e-pins {
 					mux {
 						groups = "pwm_e";
@@ -558,6 +576,106 @@
 			hwrng: rng@440788 {
 				compatible = "amlogic,meson-sc2-rng", "amlogic,meson-s4-rng";
 				reg = <0x0 0x440788 0x0 0x0c>;
+			};
+
+			canvas: video-lut@36048 {
+				compatible = "amlogic,canvas";
+				reg = <0x0 0x36048 0x0 0x14>;
+			};
+
+			hdmi_tx: hdmi-tx@300000 {
+				compatible = "amlogic,meson-sc2-dw-hdmi";
+				reg = <0x0 0x300000 0x0 0x10000>,
+				      <0x0 0x8200 0x0 0x18>;
+				interrupts = <GIC_SPI 204 IRQ_TYPE_LEVEL_HIGH>;
+				resets = <&reset RESET_HDMITX_APB>,
+					 <&reset RESET_HDMI_TX>,
+					 <&reset RESET_HDMITXPHY>;
+				reset-names = "hdmitx_apb", "hdmitx", "hdmitx_phy";
+				clocks = <&clkc_periphs CLKID_HDMI>,
+					 <&clkc_periphs CLKID_HDMITX_APB>,
+					 <&clkc_periphs CLKID_CTS_ENCI>;
+				clock-names = "isfr", "iahb", "venci";
+				assigned-clocks = <&clkc_periphs CLKID_HDMI_SEL>,
+						  <&clkc_periphs CLKID_HDMI>;
+				assigned-clock-parents = <&xtal>, <0>;
+				assigned-clock-rates = <0>, <24000000>;
+				power-domains = <&pwrc PWRC_SC2_VPU_HDMI_ID>;
+				amlogic,secure-monitor = <&sm>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#sound-dai-cells = <0>;
+				status = "disabled";
+
+				/* VPU VENC Input */
+				hdmi_tx_venc_port: port@0 {
+					reg = <0>;
+
+					hdmi_tx_in: endpoint {
+						remote-endpoint = <&hdmi_tx_out>;
+					};
+				};
+
+				/* TMDS Output */
+				hdmi_tx_tmds_port: port@1 {
+					reg = <1>;
+				};
+			};
+		};
+
+		vpu: vpu@ff000000 {
+			compatible = "amlogic,meson-sc2-vpu";
+			reg = <0x0 0xff000000 0x0 0x40000>;
+			reg-names = "vpu";
+			interrupts = <GIC_SPI 197 IRQ_TYPE_EDGE_RISING>;
+			amlogic,canvas = <&canvas>;
+			power-domains = <&pwrc PWRC_SC2_VPU_HDMI_ID>;
+			clocks = <&clkc_periphs CLKID_VPU>,
+				 <&clkc_periphs CLKID_VAPB>,
+				 <&clkc_periphs CLKID_VPU_INTR>,
+				 <&clkc_periphs CLKID_CTS_ENCP>,
+				 <&clkc_periphs CLKID_HDMI_TX>,
+				 <&clkc_pll CLKID_HDMI_PLL_OD2>;
+			clock-names = "vpu", "vapb", "vpu_intr", "venc", "hdmi_tx",
+				      "tmds";
+			assigned-clocks = <&clkc_periphs CLKID_VPU_0_SEL>,
+					  <&clkc_periphs CLKID_VPU_0>,
+					  <&clkc_periphs CLKID_VPU>,
+					  <&clkc_periphs CLKID_VAPB_0_SEL>,
+					  <&clkc_periphs CLKID_VAPB_0>,
+					  <&clkc_periphs CLKID_VAPB>,
+					  <&clkc_periphs CLKID_VCLK_SEL>,
+					  <&clkc_periphs CLKID_CTS_ENCP_SEL>,
+					  <&clkc_periphs CLKID_HDMI_TX_SEL>;
+			assigned-clock-parents = <&clkc_pll CLKID_FCLK_DIV3>,
+						 <0>,
+						 <&clkc_periphs CLKID_VPU_0>,
+						 <&clkc_pll CLKID_FCLK_DIV4>,
+						 <0>,
+						 <&clkc_periphs CLKID_VAPB_0>,
+						 <&clkc_periphs CLKID_VID_PLL>,
+						 <&clkc_periphs CLKID_VCLK_DIV1>,
+						 <&clkc_periphs CLKID_VCLK_DIV1>;
+			assigned-clock-rates = <0>,
+					       <666666666>,
+					       <0>,
+					       <0>,
+					       <250000000>,
+					       <0>,
+					       <0>,
+					       <0>,
+					       <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+
+			/* HDMI-TX output port */
+			hdmi_tx_port: port@1 {
+				reg = <1>;
+
+				hdmi_tx_out: endpoint {
+					remote-endpoint = <&hdmi_tx_in>;
+				};
 			};
 		};
 
