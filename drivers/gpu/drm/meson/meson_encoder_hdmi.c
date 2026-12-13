@@ -140,6 +140,11 @@ static enum drm_mode_status meson_encoder_hdmi_mode_valid(struct drm_bridge *bri
 	    !drm_mode_is_420_also(display_info, mode))
 		return MODE_BAD;
 
+	/* The SC2 clock plan does not cover the ENCI (480i/576i) path yet */
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2) &&
+	    (mode->flags & DRM_MODE_FLAG_DBLCLK))
+		return MODE_BAD;
+
 	/* Check against non-VIC supported modes */
 	if (!vic) {
 		status = meson_venc_hdmi_supported_mode(mode);

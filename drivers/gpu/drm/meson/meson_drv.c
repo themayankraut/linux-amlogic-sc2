@@ -9,6 +9,7 @@
  */
 
 #include <linux/aperture.h>
+#include <linux/clk.h>
 #include <linux/component.h>
 #include <linux/module.h>
 #include <linux/of_graph.h>
@@ -178,6 +179,42 @@ static const struct meson_drm_soc_attr meson_drm_soc_attrs[] = {
 	},
 };
 
+static int meson_drv_get_vclks(struct meson_drm *priv)
+{
+	struct device *dev = priv->dev;
+	struct clk *clk;
+
+	clk = devm_clk_get_enabled(dev, "vpu");
+	if (IS_ERR(clk))
+		return dev_err_probe(dev, PTR_ERR(clk), "Failed to get VPU clock\n");
+
+	clk = devm_clk_get_enabled(dev, "vapb");
+	if (IS_ERR(clk))
+		return dev_err_probe(dev, PTR_ERR(clk), "Failed to get VAPB clock\n");
+
+	clk = devm_clk_get_enabled(dev, "vpu_intr");
+	if (IS_ERR(clk))
+		return dev_err_probe(dev, PTR_ERR(clk),
+				     "Failed to get VPU interrupt clock\n");
+
+	priv->venc_clk = devm_clk_get_enabled(dev, "venc");
+	if (IS_ERR(priv->venc_clk))
+		return dev_err_probe(dev, PTR_ERR(priv->venc_clk),
+				     "Failed to get ENCP clock\n");
+
+	priv->hdmi_tx_clk = devm_clk_get_enabled(dev, "hdmi_tx");
+	if (IS_ERR(priv->hdmi_tx_clk))
+		return dev_err_probe(dev, PTR_ERR(priv->hdmi_tx_clk),
+				     "Failed to get HDMI TX clock\n");
+
+	priv->tmds_clk = devm_clk_get_enabled(dev, "tmds");
+	if (IS_ERR(priv->tmds_clk))
+		return dev_err_probe(dev, PTR_ERR(priv->tmds_clk),
+				     "Failed to get TMDS clock\n");
+
+	return 0;
+}
+
 static int meson_drv_bind_master(struct device *dev, bool has_components)
 {
 	struct platform_device *pdev = to_platform_device(dev);
@@ -221,24 +258,31 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 
 	priv->io_base = regs;
 
-	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "hhi");
-	if (!res) {
-		ret = -EINVAL;
-		goto free_drm;
-	}
-	/* Simply ioremap since it may be a shared register zone */
-	regs = devm_ioremap(dev, res->start, resource_size(res));
-	if (!regs) {
-		ret = -EADDRNOTAVAIL;
-		goto free_drm;
-	}
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
+		/* No HHI block: the video clocks come from the clock controllers */
+		ret = meson_drv_get_vclks(priv);
+		if (ret)
+			goto free_drm;
+	} else {
+		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "hhi");
+		if (!res) {
+			ret = -EINVAL;
+			goto free_drm;
+		}
+		/* Simply ioremap since it may be a shared register zone */
+		regs = devm_ioremap(dev, res->start, resource_size(res));
+		if (!regs) {
+			ret = -EADDRNOTAVAIL;
+			goto free_drm;
+		}
 
-	priv->hhi = devm_regmap_init_mmio(dev, regs,
-					  &meson_regmap_config);
-	if (IS_ERR(priv->hhi)) {
-		dev_err(&pdev->dev, "Couldn't create the HHI regmap\n");
-		ret = PTR_ERR(priv->hhi);
-		goto free_drm;
+		priv->hhi = devm_regmap_init_mmio(dev, regs,
+						  &meson_regmap_config);
+		if (IS_ERR(priv->hhi)) {
+			dev_err(&pdev->dev, "Couldn't create the HHI regmap\n");
+			ret = PTR_ERR(priv->hhi);
+			goto free_drm;
+		}
 	}
 
 	priv->canvas = meson_canvas_get(dev);
@@ -332,9 +376,12 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	if (ret)
 		goto exit_afbcd;
 
-	ret = meson_overlay_create(priv);
-	if (ret)
-		goto exit_afbcd;
+	/* The SC2 video plane registers moved, only the OSD plane is supported */
+	if (!meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
+		ret = meson_overlay_create(priv);
+		if (ret)
+			goto exit_afbcd;
+	}
 
 	ret = meson_crtc_create(priv);
 	if (ret)
@@ -415,6 +462,12 @@ static void meson_drv_unbind(struct device *dev)
 
 	if (priv->afbcd.ops)
 		priv->afbcd.ops->exit(priv);
+
+	if (priv->vclk_exclusive) {
+		clk_rate_exclusive_put(priv->venc_clk);
+		clk_rate_exclusive_put(priv->tmds_clk);
+		priv->vclk_exclusive = false;
+	}
 }
 
 static const struct component_master_ops meson_drv_master_ops = {
@@ -539,6 +592,10 @@ static struct meson_drm_match_data meson_drm_g12a_data = {
 	.afbcd_ops = &meson_afbcd_g12a_ops,
 };
 
+static struct meson_drm_match_data meson_drm_sc2_data = {
+	.compat = VPU_COMPATIBLE_SC2,
+};
+
 static const struct of_device_id dt_match[] = {
 	{ .compatible = "amlogic,meson-gxbb-vpu",
 	  .data       = (void *)&meson_drm_gxbb_data },
@@ -548,6 +605,8 @@ static const struct of_device_id dt_match[] = {
 	  .data       = (void *)&meson_drm_gxm_data },
 	{ .compatible = "amlogic,meson-g12a-vpu",
 	  .data       = (void *)&meson_drm_g12a_data },
+	{ .compatible = "amlogic,meson-sc2-vpu",
+	  .data       = (void *)&meson_drm_sc2_data },
 	{}
 };
 MODULE_DEVICE_TABLE(of, dt_match);
