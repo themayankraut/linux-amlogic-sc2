@@ -273,6 +273,18 @@ static const struct amlogic_thermal_data amlogic_thermal_a1_cpu_param = {
 	.regmap_config = &amlogic_thermal_regmap_config_g12a,
 };
 
+static const struct amlogic_thermal_data amlogic_thermal_sc2_cpu_param = {
+	.u_efuse_off = 0x108,
+	.calibration_parameters = &amlogic_thermal_g12a,
+	.regmap_config = &amlogic_thermal_regmap_config_g12a,
+};
+
+static const struct amlogic_thermal_data amlogic_thermal_sc2_ddr_param = {
+	.u_efuse_off = 0x150,
+	.calibration_parameters = &amlogic_thermal_g12a,
+	.regmap_config = &amlogic_thermal_regmap_config_g12a,
+};
+
 static const struct amlogic_thermal_data amlogic_thermal_t7_param = {
 	.use_sm			= true,
 	.calibration_parameters	= &amlogic_thermal_g12a,
@@ -291,6 +303,14 @@ static const struct of_device_id of_amlogic_thermal_match[] = {
 	{
 		.compatible = "amlogic,a1-cpu-thermal",
 		.data = &amlogic_thermal_a1_cpu_param,
+	},
+	{
+		.compatible = "amlogic,sc2-cpu-thermal",
+		.data = &amlogic_thermal_sc2_cpu_param,
+	},
+	{
+		.compatible = "amlogic,sc2-ddr-thermal",
+		.data = &amlogic_thermal_sc2_ddr_param,
 	},
 	{
 		.compatible = "amlogic,t7-thermal",
