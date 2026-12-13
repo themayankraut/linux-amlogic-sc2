@@ -44,6 +44,7 @@ properties:
               - amlogic,c3-pwm
               - amlogic,t7-pwm
               - amlogic,meson-a1-pwm
+              - amlogic,meson-sc2-pwm
           - const: amlogic,meson-s4-pwm
       - items:
           - enum:
