@@ -113,6 +113,14 @@
 #define HHI_HDMI_PHY_CNTL4	0x3b0 /* 0xec */
 #define HHI_HDMI_PHY_CNTL5	0x3b4 /* 0xed */
 
+/* HDMI PHY control registers, relative to the first one (HHI_HDMI_PHY_CNTL0) */
+#define HDMI_PHY_CNTL0		0x00
+#define HDMI_PHY_CNTL1		0x04
+#define HDMI_PHY_CNTL2		0x08
+#define HDMI_PHY_CNTL3		0x0c
+#define HDMI_PHY_CNTL4		0x10
+#define HDMI_PHY_CNTL5		0x14
+
 static DEFINE_SPINLOCK(reg_lock);
 
 enum meson_venc_source {
@@ -145,6 +153,8 @@ struct meson_dw_hdmi {
 	struct reset_control *hdmitx_apb;
 	struct reset_control *hdmitx_ctrl;
 	struct reset_control *hdmitx_phy;
+	struct regmap *phy;
+	unsigned int phy_base;
 	u32 irq_stat;
 	struct dw_hdmi *hdmi;
 	struct drm_bridge *bridge;
@@ -154,6 +164,19 @@ static inline int dw_hdmi_is_compatible(struct meson_dw_hdmi *dw_hdmi,
 					const char *compat)
 {
 	return of_device_is_compatible(dw_hdmi->dev->of_node, compat);
+}
+
+static void meson_dw_hdmi_phy_write(struct meson_dw_hdmi *dw_hdmi,
+				    unsigned int reg, unsigned int val)
+{
+	regmap_write(dw_hdmi->phy, dw_hdmi->phy_base + reg, val);
+}
+
+static void meson_dw_hdmi_phy_update_bits(struct meson_dw_hdmi *dw_hdmi,
+					  unsigned int reg, unsigned int mask,
+					  unsigned int val)
+{
+	regmap_update_bits(dw_hdmi->phy, dw_hdmi->phy_base + reg, mask, val);
 }
 
 /* PHY (via TOP bridge) and Controller dedicated register interface */
@@ -279,7 +302,6 @@ static void meson_hdmi_phy_setup_mode(struct meson_dw_hdmi *dw_hdmi,
 				      const struct drm_display_mode *mode,
 				      bool mode_is_420)
 {
-	struct meson_drm *priv = dw_hdmi->priv;
 	unsigned int pixel_clock = mode->clock;
 
 	/* For 420, pixel clock is half unlike venc clock */
@@ -289,68 +311,66 @@ static void meson_hdmi_phy_setup_mode(struct meson_dw_hdmi *dw_hdmi,
 	    dw_hdmi_is_compatible(dw_hdmi, "amlogic,meson-gxm-dw-hdmi")) {
 		if (pixel_clock >= 371250) {
 			/* 5.94Gbps, 3.7125Gbps */
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0x333d3282);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL3, 0x2136315b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x333d3282);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2136315b);
 		} else if (pixel_clock >= 297000) {
 			/* 2.97Gbps */
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0x33303382);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL3, 0x2036315b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33303382);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2036315b);
 		} else if (pixel_clock >= 148500) {
 			/* 1.485Gbps */
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0x33303362);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL3, 0x2016315b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33303362);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2016315b);
 		} else {
 			/* 742.5Mbps, and below */
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0x33604142);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL3, 0x0016315b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33604142);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x0016315b);
 		}
 	} else if (dw_hdmi_is_compatible(dw_hdmi,
 					 "amlogic,meson-gxbb-dw-hdmi")) {
 		if (pixel_clock >= 371250) {
 			/* 5.94Gbps, 3.7125Gbps */
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0x33353245);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL3, 0x2100115b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33353245);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2100115b);
 		} else if (pixel_clock >= 297000) {
 			/* 2.97Gbps */
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0x33634283);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL3, 0xb000115b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33634283);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0xb000115b);
 		} else {
 			/* 1.485Gbps, and below */
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0x33632122);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL3, 0x2000115b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33632122);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2000115b);
 		}
 	} else if (dw_hdmi_is_compatible(dw_hdmi,
 					 "amlogic,meson-g12a-dw-hdmi")) {
 		if (pixel_clock >= 371250) {
 			/* 5.94Gbps, 3.7125Gbps */
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0x37eb65c4);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL3, 0x2ab0ff3b);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL5, 0x0000080b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x37eb65c4);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x0000080b);
 		} else if (pixel_clock >= 297000) {
 			/* 2.97Gbps */
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0x33eb6262);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL3, 0x2ab0ff3b);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL5, 0x00000003);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33eb6262);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x00000003);
 		} else {
 			/* 1.485Gbps, and below */
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0x33eb4242);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL3, 0x2ab0ff3b);
-			regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL5, 0x00000003);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33eb4242);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x00000003);
 		}
 	}
 }
 
 static inline void meson_dw_hdmi_phy_reset(struct meson_dw_hdmi *dw_hdmi)
 {
-	struct meson_drm *priv = dw_hdmi->priv;
-
 	/* Enable and software reset */
-	regmap_update_bits(priv->hhi, HHI_HDMI_PHY_CNTL1, 0xf, 0xf);
+	meson_dw_hdmi_phy_update_bits(dw_hdmi, HDMI_PHY_CNTL1, 0xf, 0xf);
 
 	mdelay(2);
 
 	/* Enable and unreset */
-	regmap_update_bits(priv->hhi, HHI_HDMI_PHY_CNTL1, 0xf, 0xe);
+	meson_dw_hdmi_phy_update_bits(dw_hdmi, HDMI_PHY_CNTL1, 0xf, 0xe);
 
 	mdelay(2);
 }
@@ -396,7 +416,7 @@ static int dw_hdmi_phy_init(struct dw_hdmi *hdmi, void *data,
 	meson_hdmi_phy_setup_mode(dw_hdmi, mode, mode_is_420);
 
 	/* Disable clock, fifo, fifo_wr */
-	regmap_update_bits(priv->hhi, HHI_HDMI_PHY_CNTL1, 0xf, 0);
+	meson_dw_hdmi_phy_update_bits(dw_hdmi, HDMI_PHY_CNTL1, 0xf, 0);
 
 	dw_hdmi_set_high_tmds_clock_ratio(hdmi, display);
 
@@ -444,13 +464,12 @@ static void dw_hdmi_phy_disable(struct dw_hdmi *hdmi,
 				void *data)
 {
 	struct meson_dw_hdmi *dw_hdmi = (struct meson_dw_hdmi *)data;
-	struct meson_drm *priv = dw_hdmi->priv;
 
 	DRM_DEBUG_DRIVER("\n");
 
 	/* Fallback to init mode */
-	regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL1, dw_hdmi->data->cntl1_init);
-	regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, dw_hdmi->data->cntl0_init);
+	meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL1, dw_hdmi->data->cntl1_init);
+	meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, dw_hdmi->data->cntl0_init);
 }
 
 static enum drm_connector_status dw_hdmi_read_hpd(struct dw_hdmi *hdmi,
@@ -639,8 +658,10 @@ static void meson_dw_hdmi_init(struct meson_dw_hdmi *meson_dw_hdmi)
 	meson_dw_hdmi->data->top_write(meson_dw_hdmi, HDMITX_TOP_BIST_CNTL, BIT(12));
 
 	/* Setup PHY */
-	regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL1, meson_dw_hdmi->data->cntl1_init);
-	regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, meson_dw_hdmi->data->cntl0_init);
+	meson_dw_hdmi_phy_write(meson_dw_hdmi, HDMI_PHY_CNTL1,
+				meson_dw_hdmi->data->cntl1_init);
+	meson_dw_hdmi_phy_write(meson_dw_hdmi, HDMI_PHY_CNTL0,
+				meson_dw_hdmi->data->cntl0_init);
 
 	/* Enable HDMI-TX Interrupt */
 	meson_dw_hdmi->data->top_write(meson_dw_hdmi, HDMITX_TOP_INTR_STAT_CLR,
@@ -702,6 +723,8 @@ static int meson_dw_hdmi_bind(struct device *dev, struct device *master,
 	meson_dw_hdmi->priv = priv;
 	meson_dw_hdmi->dev = dev;
 	meson_dw_hdmi->data = match;
+	meson_dw_hdmi->phy = priv->hhi;
+	meson_dw_hdmi->phy_base = HHI_HDMI_PHY_CNTL0;
 	dw_plat_data = &meson_dw_hdmi->dw_plat_data;
 
 	ret = devm_regulator_get_enable_optional(dev, "hdmi");
