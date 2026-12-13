@@ -261,6 +261,13 @@ properties:
           - const: amlogic,s905y4
           - const: amlogic,s4
 
+      - description: Boards with the Amlogic SC2 S905X4 SoC
+        items:
+          - enum:
+              - jio,jmsc200a
+          - const: amlogic,s905x4
+          - const: amlogic,sc2
+
       - description: Boards with the Amlogic S6 S905X5 SoC
         items:
           - enum:
