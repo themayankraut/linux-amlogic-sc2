@@ -12,6 +12,22 @@ maintainers:
 
 allOf:
   - $ref: /schemas/sound/dai-common.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: amlogic,meson-sc2-dw-hdmi
+    then:
+      properties:
+        reg:
+          minItems: 2
+      required:
+        - amlogic,secure-monitor
+    else:
+      properties:
+        reg:
+          maxItems: 1
+        amlogic,secure-monitor: false
 
 description: |
   The Amlogic Meson Synopsys Designware Integration is composed of
@@ -31,7 +47,8 @@ description: |
   TOP Block interrupt.
   Communication to the TOP Block and the Synopsys HDMI Controller is done
   via a pair of dedicated addr+read/write registers.
-  The HDMI PHY is configured by registers in the HHI register block.
+  The HDMI PHY is configured by registers in the HHI register block, or on
+  SC2 by the same set of registers in the analog controller.
 
   Pixel data arrives in "4:4:4" format from the VENC block and the VPU HDMI mux
   selects either the ENCI encoder for the 576i or 480i formats or the ENCP
@@ -55,9 +72,13 @@ properties:
           - const: amlogic,meson-gx-dw-hdmi
       - enum:
           - amlogic,meson-g12a-dw-hdmi # G12A (S905X2, S905Y2, S905D2)
+          - amlogic,meson-sc2-dw-hdmi # SC2 (S905X4)
 
   reg:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: HDMI controller and TOP glue registers
+      - description: HDMI PHY control registers (SC2, in the analog controller)
 
   interrupts:
     maxItems: 1
@@ -83,6 +104,12 @@ properties:
       - const: hdmitx_apb
       - const: hdmitx
       - const: hdmitx_phy
+
+  amlogic,secure-monitor:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the secure monitor, which gives access to the controller
+      registers reserved for the secure world (SC2).
 
   hdmi-supply:
     description: phandle to an external 5V regulator to power the HDMI logic
