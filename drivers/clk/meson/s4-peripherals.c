@@ -721,7 +721,7 @@ static struct clk_regmap s4_vclk_sel = {
 		.ops = &clk_regmap_mux_ops,
 		.parent_data = s4_vclk_parents,
 		.num_parents = ARRAY_SIZE(s4_vclk_parents),
-		.flags = 0,
+		.flags = CLK_SET_RATE_PARENT | CLK_SET_RATE_NO_REPARENT,
 	},
 };
 
@@ -1124,6 +1124,7 @@ static struct clk_regmap s4_cts_encp_sel = {
 		.ops = &clk_regmap_mux_ops,
 		.parent_hws = s4_cts_parents,
 		.num_parents = ARRAY_SIZE(s4_cts_parents),
+		.flags = CLK_SET_RATE_PARENT | CLK_SET_RATE_NO_REPARENT,
 	},
 };
 
@@ -1184,6 +1185,7 @@ static struct clk_regmap s4_hdmi_tx_sel = {
 		.ops = &clk_regmap_mux_ops,
 		.parent_hws = s4_hdmi_tx_parents,
 		.num_parents = ARRAY_SIZE(s4_hdmi_tx_parents),
+		.flags = CLK_SET_RATE_PARENT,
 	},
 };
 
