@@ -6,6 +6,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/firmware/meson/meson_sm.h>
 #include <linux/component.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -155,6 +156,7 @@ struct meson_dw_hdmi {
 	struct reset_control *hdmitx_phy;
 	struct regmap *phy;
 	unsigned int phy_base;
+	struct meson_sm_firmware *sm;
 	u32 irq_stat;
 	struct dw_hdmi *hdmi;
 	struct drm_bridge *bridge;
@@ -358,6 +360,24 @@ static void meson_hdmi_phy_setup_mode(struct meson_dw_hdmi *dw_hdmi,
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33eb4242);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x00000003);
+		}
+	} else if (dw_hdmi_is_compatible(dw_hdmi,
+					 "amlogic,meson-sc2-dw-hdmi")) {
+		if (pixel_clock >= 371250) {
+			/* 5.94Gbps, 3.7125Gbps */
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x0000080b);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x37eb65c4);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
+		} else if (pixel_clock >= 297000) {
+			/* 2.97Gbps */
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x00000003);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33eb42a2);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
+		} else {
+			/* 1.485Gbps, and below */
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x00000003);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33eb4252);
+			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
 		}
 	}
 }
@@ -622,15 +642,85 @@ static const struct meson_dw_hdmi_data meson_dw_hdmi_g12a_data = {
 	.cntl1_init = PHY_CNTL1_INIT,
 };
 
+/*
+ * On SC2 the clock gating and HDCP registers of the controller are reserved
+ * for the secure world and are accessed through the secure monitor.
+ */
+#define HDMITX_DWC_SEC_ADDR(addr)	((addr) | BIT(24) | BIT(28))
+
+static bool dw_hdmi_sc2_dwc_is_secure(unsigned int addr)
+{
+	switch (addr) {
+	case 0x4001:	/* MC_CLKDIS */
+	case 0x5000:	/* A_HDCPCFG0 */
+	case 0x5001:	/* A_HDCPCFG1 */
+	case 0x7904:	/* HDCP22REG_CTRL */
+		return true;
+	default:
+		/* HDCPREG_SEED0/1, HDCPREG_DPK0..6 */
+		return addr >= 0x7810 && addr <= 0x7818;
+	}
+}
+
+static unsigned int dw_hdmi_sc2_dwc_read(struct meson_dw_hdmi *dw_hdmi,
+					 unsigned int addr)
+{
+	s32 val;
+
+	if (!dw_hdmi_sc2_dwc_is_secure(addr))
+		return dw_hdmi_g12a_dwc_read(dw_hdmi, addr);
+
+	if (meson_sm_call(dw_hdmi->sm, SM_HDMI_TX_READ, &val,
+			  HDMITX_DWC_SEC_ADDR(addr), 0, 0, 0, 0))
+		return 0;
+
+	return val & 0xff;
+}
+
+static void dw_hdmi_sc2_dwc_write(struct meson_dw_hdmi *dw_hdmi,
+				  unsigned int addr, unsigned int data)
+{
+	if (!dw_hdmi_sc2_dwc_is_secure(addr)) {
+		dw_hdmi_g12a_dwc_write(dw_hdmi, addr, data);
+		return;
+	}
+
+	meson_sm_call(dw_hdmi->sm, SM_HDMI_TX_WRITE, NULL,
+		      HDMITX_DWC_SEC_ADDR(addr), data, 0, 0, 0);
+}
+
+static const struct meson_dw_hdmi_data meson_dw_hdmi_sc2_data = {
+	.top_read = dw_hdmi_g12a_top_read,
+	.top_write = dw_hdmi_g12a_top_write,
+	.dwc_read = dw_hdmi_sc2_dwc_read,
+	.dwc_write = dw_hdmi_sc2_dwc_write,
+	.cntl0_init = 0x0,
+	.cntl1_init = PHY_CNTL1_INIT,
+};
+
+static const struct regmap_config meson_dw_hdmi_phy_regmap_config = {
+	.name = "phy",
+	.reg_bits = 32,
+	.val_bits = 32,
+	.reg_stride = 4,
+	.max_register = HDMI_PHY_CNTL5,
+};
+
 static void meson_dw_hdmi_init(struct meson_dw_hdmi *meson_dw_hdmi)
 {
 	struct meson_drm *priv = meson_dw_hdmi->priv;
 
-	/* Enable clocks */
-	regmap_update_bits(priv->hhi, HHI_HDMI_CLK_CNTL, 0xffff, 0x100);
+	/*
+	 * Without HHI block, the system clock is the "isfr" clock and the
+	 * memories are handled by the power domain.
+	 */
+	if (priv->hhi) {
+		/* Enable clocks */
+		regmap_update_bits(priv->hhi, HHI_HDMI_CLK_CNTL, 0xffff, 0x100);
 
-	/* Bring HDMITX MEM output of power down */
-	regmap_update_bits(priv->hhi, HHI_MEM_PD_REG0, 0xff << 8, 0);
+		/* Bring HDMITX MEM output of power down */
+		regmap_update_bits(priv->hhi, HHI_MEM_PD_REG0, 0xff << 8, 0);
+	}
 
 	/* Reset HDMITX APB & TX & PHY */
 	reset_control_reset(meson_dw_hdmi->hdmitx_apb);
@@ -725,6 +815,35 @@ static int meson_dw_hdmi_bind(struct device *dev, struct device *master,
 	meson_dw_hdmi->data = match;
 	meson_dw_hdmi->phy = priv->hhi;
 	meson_dw_hdmi->phy_base = HHI_HDMI_PHY_CNTL0;
+
+	if (dw_hdmi_is_compatible(meson_dw_hdmi, "amlogic,meson-sc2-dw-hdmi")) {
+		struct device_node *sm_np;
+		struct resource *res;
+		void __iomem *base;
+
+		sm_np = of_parse_phandle(dev->of_node, "amlogic,secure-monitor", 0);
+		if (!sm_np)
+			return dev_err_probe(dev, -ENODEV, "No secure monitor\n");
+		meson_dw_hdmi->sm = meson_sm_get(sm_np);
+		of_node_put(sm_np);
+		if (!meson_dw_hdmi->sm)
+			return -EPROBE_DEFER;
+
+		/* PHY registers in the analog controller, next to its PLLs */
+		res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+		if (!res)
+			return -EINVAL;
+
+		base = devm_ioremap(dev, res->start, resource_size(res));
+		if (!base)
+			return -ENOMEM;
+
+		meson_dw_hdmi->phy = devm_regmap_init_mmio(dev, base,
+							   &meson_dw_hdmi_phy_regmap_config);
+		if (IS_ERR(meson_dw_hdmi->phy))
+			return PTR_ERR(meson_dw_hdmi->phy);
+		meson_dw_hdmi->phy_base = 0;
+	}
 	dw_plat_data = &meson_dw_hdmi->dw_plat_data;
 
 	ret = devm_regulator_get_enable_optional(dev, "hdmi");
@@ -885,6 +1004,8 @@ static const struct of_device_id meson_dw_hdmi_of_table[] = {
 	  .data = &meson_dw_hdmi_gxl_data },
 	{ .compatible = "amlogic,meson-g12a-dw-hdmi",
 	  .data = &meson_dw_hdmi_g12a_data },
+	{ .compatible = "amlogic,meson-sc2-dw-hdmi",
+	  .data = &meson_dw_hdmi_sc2_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, meson_dw_hdmi_of_table);
