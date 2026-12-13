@@ -21,6 +21,11 @@ properties:
               - amlogic,g12a-cpu-thermal
               - amlogic,g12a-ddr-thermal
           - const: amlogic,g12a-thermal
+      - items:
+          - enum:
+              - amlogic,sc2-cpu-thermal
+              - amlogic,sc2-ddr-thermal
+          - const: amlogic,sc2-thermal
       - enum:
           - amlogic,a1-cpu-thermal
           - amlogic,t7-thermal
@@ -74,6 +79,7 @@ allOf:
             enum:
               - amlogic,a1-cpu-thermal
               - amlogic,g12a-thermal
+              - amlogic,sc2-thermal
     then:
       required:
         - amlogic,ao-secure
@@ -84,7 +90,9 @@ allOf:
       properties:
         compatible:
           contains:
-            const: amlogic,t7-thermal
+            enum:
+              - amlogic,sc2-thermal
+              - amlogic,t7-thermal
     then:
       properties:
         clocks:
