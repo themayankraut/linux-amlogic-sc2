@@ -12,6 +12,7 @@
 #include <linux/regmap.h>
 
 struct drm_crtc;
+struct clk;
 struct drm_device;
 struct drm_plane;
 struct meson_drm;
@@ -22,6 +23,7 @@ enum vpu_compatible {
 	VPU_COMPATIBLE_GXL  = 1,
 	VPU_COMPATIBLE_GXM  = 2,
 	VPU_COMPATIBLE_G12A = 3,
+	VPU_COMPATIBLE_SC2  = 4,
 };
 
 enum {
@@ -46,6 +48,12 @@ struct meson_drm {
 	void __iomem *io_base;
 	struct regmap *hhi;
 	int vsync_irq;
+
+	/* SoCs without HHI block: video clocks set through the clock framework */
+	struct clk *venc_clk;
+	struct clk *hdmi_tx_clk;
+	struct clk *tmds_clk;
+	bool vclk_exclusive;
 
 	struct meson_canvas *canvas;
 	u8 canvas_id_osd1;
@@ -188,7 +196,8 @@ static inline int meson_vpu_is_compatible(struct meson_drm *priv,
  */
 static inline bool meson_vpu_is_g12a_gen(struct meson_drm *priv)
 {
-	return meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A);
+	return meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A) ||
+	       meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2);
 }
 
 #endif /* __MESON_DRV_H */

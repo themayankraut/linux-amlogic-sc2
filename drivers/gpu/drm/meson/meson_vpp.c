@@ -90,6 +90,10 @@ static void meson_vpp_write_vd_scaling_filter_coefs(struct meson_drm *priv,
 
 void meson_vpp_init(struct meson_drm *priv)
 {
+	/* SC2 resets VPP_MISC with the 10-bit water mark mode, unused here */
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+		writel_bits_relaxed(BIT(10), 0, priv->io_base + _REG(VPP_MISC));
+
 	/* set dummy data default YUV black */
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL))
 		writel_relaxed(0x108080, priv->io_base + _REG(VPP_DUMMY_DATA1));

@@ -5,6 +5,7 @@
  * Copyright (C) 2015 Amlogic, Inc. All rights reserved.
  */
 
+#include <linux/clk.h>
 #include <linux/export.h>
 
 #include <drm/drm_print.h>
@@ -723,6 +724,10 @@ meson_vclk_dmt_supported_freq(struct meson_drm *priv, unsigned long long freq)
 {
 	unsigned int od, m, frac;
 
+	/* Only the CEA clock plans are known to work through the clock framework */
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+		return MODE_CLOCK_RANGE;
+
 	/* In DMT mode, path after PLL is always /10 */
 	freq *= 10;
 
@@ -1045,6 +1050,61 @@ static void meson_vclk_set(struct meson_drm *priv,
 	regmap_update_bits(priv->hhi, HHI_VID_CLK_CNTL, VCLK_EN, VCLK_EN);
 }
 
+/*
+ * SoCs without HHI block: the TMDS clock is set first and locked, then the
+ * encoder clock is derived and locked, then the HDMI TX clock, so that each
+ * request can only adjust the dividers below the clocks already set.
+ */
+static void meson_vclk_setup_ccf(struct meson_drm *priv, unsigned int target,
+				 unsigned long long phy_freq,
+				 unsigned long long venc_freq,
+				 unsigned long long hdmi_freq)
+{
+	struct device *dev = priv->dev;
+	int ret;
+
+	if (target != MESON_VCLK_TARGET_HDMI) {
+		dev_err(dev, "Unsupported video clock target %u\n", target);
+		return;
+	}
+
+	if (priv->vclk_exclusive) {
+		clk_rate_exclusive_put(priv->venc_clk);
+		clk_rate_exclusive_put(priv->tmds_clk);
+		priv->vclk_exclusive = false;
+	}
+
+	ret = clk_set_rate_exclusive(priv->tmds_clk, phy_freq);
+	if (ret) {
+		dev_err(dev, "Failed to set TMDS clock to %lluHz: %d\n",
+			phy_freq, ret);
+		return;
+	}
+
+	ret = clk_set_rate_exclusive(priv->venc_clk, venc_freq);
+	if (ret) {
+		dev_err(dev, "Failed to set ENCP clock to %lluHz: %d\n",
+			venc_freq, ret);
+		clk_rate_exclusive_put(priv->tmds_clk);
+		return;
+	}
+	priv->vclk_exclusive = true;
+
+	ret = clk_set_rate(priv->hdmi_tx_clk, hdmi_freq);
+	if (ret)
+		dev_err(dev, "Failed to set HDMI TX clock to %lluHz: %d\n",
+			hdmi_freq, ret);
+
+	if (clk_get_rate(priv->tmds_clk) != phy_freq ||
+	    clk_get_rate(priv->venc_clk) != venc_freq ||
+	    clk_get_rate(priv->hdmi_tx_clk) != hdmi_freq)
+		dev_warn(dev, "Video clocks %lu/%lu/%luHz, wanted %llu/%llu/%lluHz\n",
+			 clk_get_rate(priv->tmds_clk),
+			 clk_get_rate(priv->venc_clk),
+			 clk_get_rate(priv->hdmi_tx_clk),
+			 phy_freq, venc_freq, hdmi_freq);
+}
+
 void meson_vclk_setup(struct meson_drm *priv, unsigned int target,
 		      unsigned long long phy_freq, unsigned long long vclk_freq,
 		      unsigned long long venc_freq, unsigned long long dac_freq,
@@ -1054,6 +1114,12 @@ void meson_vclk_setup(struct meson_drm *priv, unsigned int target,
 	unsigned long long freq;
 	unsigned long long hdmi_tx_div;
 	unsigned long long venc_div;
+
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
+		meson_vclk_setup_ccf(priv, target, phy_freq, venc_freq,
+				     dac_freq);
+		return;
+	}
 
 	if (target == MESON_VCLK_TARGET_CVBS) {
 		meson_venci_cvbs_clock_config(priv);
