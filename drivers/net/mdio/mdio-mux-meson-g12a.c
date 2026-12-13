@@ -14,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/phy.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 
 #define ETH_PLL_STS		0x40
 #define ETH_PLL_CTL0		0x44
@@ -38,12 +39,14 @@
 #define ETH_PHY_CNTL1		0x84
 #define  PHY_CNTL1_ST_MODE	GENMASK(2, 0)
 #define  PHY_CNTL1_ST_PHYADD	GENMASK(7, 3)
+#define  PHY_CNTL1_SC2_BIT8	BIT(8)
 #define   EPHY_DFLT_ADD		8
 #define  PHY_CNTL1_MII_MODE	GENMASK(15, 14)
 #define   EPHY_MODE_RMII	0x1
 #define  PHY_CNTL1_CLK_EN	BIT(16)
 #define  PHY_CNTL1_CLKFREQ	BIT(17)
 #define  PHY_CNTL1_PHY_ENB	BIT(18)
+#define  PHY_CNTL1_LED		GENMASK(31, 24)
 #define ETH_PHY_CNTL2		0x88
 #define  PHY_CNTL2_USE_INTERNAL	BIT(5)
 #define  PHY_CNTL2_SMI_SRC_MAC	BIT(6)
@@ -52,7 +55,13 @@
 #define MESON_G12A_MDIO_EXTERNAL_ID 0
 #define MESON_G12A_MDIO_INTERNAL_ID 1
 
+struct g12a_mdio_mux_data {
+	u32 ephy_cntl1;
+	unsigned int ephy_settle_us;
+};
+
 struct g12a_mdio_mux {
+	const struct g12a_mdio_mux_data *data;
 	void __iomem *regs;
 	void *mux_handle;
 	struct clk *pll;
@@ -159,15 +168,15 @@ static int g12a_enable_internal_mdio(struct g12a_mdio_mux *priv)
 			return ret;
 	}
 
+	/* Let the PHY reference clock settle before taking the PHY out of reset */
+	if (priv->data->ephy_settle_us)
+		fsleep(priv->data->ephy_settle_us);
+
 	/* Initialize ephy control */
 	writel(EPHY_G12A_ID, priv->regs + ETH_PHY_CNTL0);
 
 	/* Make sure we get a 0 -> 1 transition on the enable bit */
-	value = FIELD_PREP(PHY_CNTL1_ST_MODE, 3) |
-		FIELD_PREP(PHY_CNTL1_ST_PHYADD, EPHY_DFLT_ADD) |
-		FIELD_PREP(PHY_CNTL1_MII_MODE, EPHY_MODE_RMII) |
-		PHY_CNTL1_CLK_EN |
-		PHY_CNTL1_CLKFREQ;
+	value = priv->data->ephy_cntl1;
 	writel(value, priv->regs + ETH_PHY_CNTL1);
 	writel(PHY_CNTL2_USE_INTERNAL |
 	       PHY_CNTL2_SMI_SRC_MAC |
@@ -213,8 +222,31 @@ static int g12a_mdio_switch_fn(int current_child, int desired_child,
 	}
 }
 
+static const struct g12a_mdio_mux_data g12a_mdio_mux_data = {
+	.ephy_cntl1 = FIELD_PREP_CONST(PHY_CNTL1_ST_MODE, 3) |
+		      FIELD_PREP_CONST(PHY_CNTL1_ST_PHYADD, EPHY_DFLT_ADD) |
+		      FIELD_PREP_CONST(PHY_CNTL1_MII_MODE, EPHY_MODE_RMII) |
+		      PHY_CNTL1_CLK_EN | PHY_CNTL1_CLKFREQ,
+};
+
+/*
+ * With the G12A setting, the SC2 internal PHY comes out of reset with a
+ * dead analog front end in most boots (no link pulses, no link). This is
+ * the setting used by the vendor kernel and bootloader on SC2.
+ */
+static const struct g12a_mdio_mux_data sc2_mdio_mux_data = {
+	.ephy_cntl1 = FIELD_PREP_CONST(PHY_CNTL1_ST_MODE, 7) |
+		      FIELD_PREP_CONST(PHY_CNTL1_ST_PHYADD, EPHY_DFLT_ADD) |
+		      PHY_CNTL1_SC2_BIT8 |
+		      FIELD_PREP_CONST(PHY_CNTL1_MII_MODE, EPHY_MODE_RMII) |
+		      PHY_CNTL1_CLK_EN |
+		      FIELD_PREP_CONST(PHY_CNTL1_LED, 0x41),
+	.ephy_settle_us = 10000,
+};
+
 static const struct of_device_id g12a_mdio_mux_match[] = {
-	{ .compatible = "amlogic,g12a-mdio-mux", },
+	{ .compatible = "amlogic,g12a-mdio-mux", .data = &g12a_mdio_mux_data },
+	{ .compatible = "amlogic,sc2-mdio-mux", .data = &sc2_mdio_mux_data },
 	{},
 };
 MODULE_DEVICE_TABLE(of, g12a_mdio_mux_match);
@@ -313,6 +345,10 @@ static int g12a_mdio_mux_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	platform_set_drvdata(pdev, priv);
+
+	priv->data = device_get_match_data(dev);
+	if (!priv->data)
+		return -ENODEV;
 
 	priv->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(priv->regs))
