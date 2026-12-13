@@ -19,7 +19,9 @@ allOf:
 
 properties:
   compatible:
-    const: amlogic,g12a-mdio-mux
+    enum:
+      - amlogic,g12a-mdio-mux
+      - amlogic,sc2-mdio-mux
 
   reg:
     maxItems: 1
