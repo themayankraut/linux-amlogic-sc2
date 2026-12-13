@@ -969,6 +969,10 @@ static const struct of_device_id dwc3_meson_g12a_match[] = {
 		.compatible = "amlogic,meson-a1-usb-ctrl",
 		.data = &a1_drvdata,
 	},
+	{
+		.compatible = "amlogic,meson-sc2-usb-ctrl",
+		.data = &g12a_drvdata,
+	},
 	{ /* Sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, dwc3_meson_g12a_match);
