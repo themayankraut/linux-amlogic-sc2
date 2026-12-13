@@ -182,4 +182,13 @@ static inline int meson_vpu_is_compatible(struct meson_drm *priv,
 	return priv->compat == family;
 }
 
+/*
+ * The VIU, VPP and OSD/video plane logic introduced with G12A is shared by
+ * later SoCs, which differ in the clock, power and HDMI PHY integration.
+ */
+static inline bool meson_vpu_is_g12a_gen(struct meson_drm *priv)
+{
+	return meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A);
+}
+
 #endif /* __MESON_DRV_H */
