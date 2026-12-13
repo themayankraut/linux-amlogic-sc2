@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Jio JMSC200A set-top box (Amlogic SC2 S905X4, 2 GiB RAM, 32 GB eMMC,
+ * 10/100 Ethernet on the internal PHY, Realtek RTL8822ES Wi-Fi/BT).
+ */
+
+/dts-v1/;
+
+#include "meson-sc2.dtsi"
+
+/ {
+	model = "Jio JMSC200A";
+	compatible = "jio,jmsc200a", "amlogic,s905x4", "amlogic,sc2";
+	interrupt-parent = <&gic>;
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	aliases {
+		serial0 = &uart_b;
+		serial1 = &uart_e;
+		ethernet0 = &ethmac;
+		mmc0 = &emmc;
+		mmc1 = &sd;
+		mmc2 = &sdio;
+	};
+
+	chosen {
+		stdout-path = "serial0:921600n8";
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* secure monitor and OP-TEE (window used by the vendor firmware) */
+		secmon_reserved: secmon@5000000 {
+			reg = <0x0 0x05000000 0x0 0x4800000>;
+			no-map;
+		};
+
+		/* same location as the vendor kernel, so all OSes share the log */
+		ramoops@9800000 {
+			compatible = "ramoops";
+			reg = <0x0 0x09800000 0x0 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x80000>;
+			pmsg-size = <0x10000>;
+		};
+	};
+
+	vddao_3v3: regulator-vddao-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "VDDAO_3V3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	vddio_ao1v8: regulator-vddio-ao1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "VDDIO_AO1V8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		vin-supply = <&vddao_3v3>;
+		regulator-always-on;
+	};
+
+	/* 32.768 kHz low-power clock for the RTL8822ES (Wi-Fi and BT) */
+	wifi32k: wifi32k {
+		compatible = "pwm-clock";
+		#clock-cells = <0>;
+		clock-frequency = <32768>;
+		pwms = <&pwm_ef 0 30518 0>;
+	};
+
+	sdio_pwrseq: sdio-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&gpio GPIOX_6 GPIO_ACTIVE_LOW>;
+		clocks = <&wifi32k>;
+		clock-names = "ext_clock";
+	};
+};
+
+&uart_b {
+	status = "okay";
+};
+
+/* RTL8822ES Bluetooth (H5 / three-wire UART) */
+&uart_e {
+	status = "okay";
+	pinctrl-0 = <&uart_e_pins>, <&uart_e_cts_rts_pins>;
+	pinctrl-names = "default";
+	uart-has-rtscts;
+
+	bluetooth {
+		compatible = "realtek,rtl8822cs-bt";
+		enable-gpios = <&gpio GPIOX_17 GPIO_ACTIVE_HIGH>;
+		host-wake-gpios = <&gpio GPIOX_19 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+/* USB: port 0 host (dwc3), port 1 device (dwc2) for the gadget link to a PC */
+&usb {
+	status = "okay";
+	dr_mode = "peripheral";
+};
+
+&ethmac {
+	status = "okay";
+	phy-handle = <&internal_ephy>;
+	phy-mode = "rmii";
+};
+
+&emmc {
+	status = "okay";
+	pinctrl-0 = <&emmc_pins>, <&emmc_ds_pins>;
+	pinctrl-1 = <&emmc_clk_gate_pins>;
+	pinctrl-names = "default", "clk-gate";
+	bus-width = <8>;
+	cap-mmc-highspeed;
+	max-frequency = <52000000>;
+	non-removable;
+	disable-wp;
+	vmmc-supply = <&vddao_3v3>;
+};
+
+&pwm_ef {
+	status = "okay";
+	pinctrl-0 = <&pwm_e_pins>;
+	pinctrl-names = "default";
+};
+
+/* RTL8822ES Wi-Fi (SDIO); also powers the module and its 32.768 kHz LPO clock for BT */
+&sdio {
+	status = "okay";
+	pinctrl-0 = <&sdio_pins>;
+	pinctrl-1 = <&sdio_clk_gate_pins>;
+	pinctrl-names = "default", "clk-gate";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	bus-width = <4>;
+	cap-sd-highspeed;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104;
+	max-frequency = <200000000>;
+	non-removable;
+	disable-wp;
+	no-sd;
+	no-mmc;
+	mmc-pwrseq = <&sdio_pwrseq>;
+	vmmc-supply = <&vddao_3v3>;
+	vqmmc-supply = <&vddio_ao1v8>;
+};
