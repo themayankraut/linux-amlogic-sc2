@@ -35,6 +35,7 @@ properties:
       - amlogic,meson-axg-usb-ctrl
       - amlogic,meson-g12a-usb-ctrl
       - amlogic,meson-a1-usb-ctrl
+      - amlogic,meson-sc2-usb-ctrl
 
   ranges: true
 
