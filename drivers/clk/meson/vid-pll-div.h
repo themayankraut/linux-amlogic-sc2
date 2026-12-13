@@ -13,8 +13,11 @@
 struct meson_vid_pll_div_data {
 	struct parm val;
 	struct parm sel;
+	/* optional: strobe that latches a new val/sel pair */
+	struct parm preset;
 };
 
 extern const struct clk_ops meson_vid_pll_div_ro_ops;
+extern const struct clk_ops meson_vid_pll_div_ops;
 
 #endif /* __MESON_VID_PLL_DIV_H */
