@@ -65,14 +65,35 @@ properties:
           - const: amlogic,meson-gx-vpu
       - enum:
           - amlogic,meson-g12a-vpu # G12A (S905X2, S905Y2, S905D2)
+          - amlogic,meson-sc2-vpu # SC2 (S905X4)
 
   reg:
+    minItems: 1
     maxItems: 2
 
   reg-names:
+    minItems: 1
     items:
       - const: vpu
       - const: hhi
+
+  clocks:
+    items:
+      - description: VPU clock
+      - description: VPU APB bus clock
+      - description: VPU interrupt clock
+      - description: progressive encoder (ENCP) clock
+      - description: HDMI transmitter pixel clock
+      - description: HDMI PHY (TMDS) clock
+
+  clock-names:
+    items:
+      - const: vpu
+      - const: vapb
+      - const: vpu_intr
+      - const: venc
+      - const: hdmi_tx
+      - const: tmds
 
   interrupts:
     maxItems: 1
@@ -110,11 +131,41 @@ required:
   - compatible
   - reg
   - interrupts
-  - port@0
   - port@1
   - "#address-cells"
   - "#size-cells"
   - amlogic,canvas
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: amlogic,meson-sc2-vpu
+    then:
+      description:
+        On SC2 the video clocks and the HDMI PHY are no longer part of an
+        HHI register block; the clocks are provided by the clock
+        controllers instead.
+      properties:
+        reg:
+          maxItems: 1
+        reg-names:
+          maxItems: 1
+      required:
+        - clocks
+        - clock-names
+        - power-domains
+    else:
+      properties:
+        reg:
+          minItems: 2
+        reg-names:
+          minItems: 2
+        clocks: false
+        clock-names: false
+      required:
+        - port@0
 
 additionalProperties: false
 
