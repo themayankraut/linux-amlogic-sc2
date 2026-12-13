@@ -899,6 +899,8 @@ patternProperties:
     description: JetHome (IP Sokolov P.A.)
   "^jianda,.*":
     description: Jiandangjing Technology Co., Ltd.
+  "^jio,.*":
+    description: Reliance Jio Infocomm Ltd.
   "^jide,.*":
     description: Jide Tech
   "^joz,.*":
