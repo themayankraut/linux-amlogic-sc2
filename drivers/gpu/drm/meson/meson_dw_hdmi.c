@@ -517,6 +517,14 @@ static irqreturn_t dw_hdmi_top_thread_irq(int irq, void *dev_id)
 	struct meson_dw_hdmi *dw_hdmi = dev_id;
 	u32 stat = dw_hdmi->irq_stat;
 
+	/*
+	 * The interrupt is requested before the DesignWare bridge exists, and
+	 * a sink connected at that time raises an HPD event right away. The
+	 * connector state is read once the bridge is up, so drop the event.
+	 */
+	if (!dw_hdmi->hdmi || !dw_hdmi->bridge)
+		return IRQ_HANDLED;
+
 	/* HPD Events */
 	if (stat & (HDMITX_TOP_INTR_HPD_RISE | HDMITX_TOP_INTR_HPD_FALL)) {
 		bool hpd_connected = false;
