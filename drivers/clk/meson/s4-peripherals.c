@@ -648,13 +648,15 @@ static struct clk_regmap s4_vid_pll_div = {
 			.shift   = 16,
 			.width   = 2,
 		},
+		.preset = {
+			.reg_off = CLKCTRL_VID_PLL_CLK_DIV,
+			.shift   = 15,
+			.width   = 1,
+		},
 	},
 	.hw.init = &(struct clk_init_data) {
 		.name = "vid_pll_div",
-		/*
-		 * TODO meson_vid_pll_div_ro_ops to meson_vid_pll_div_ops
-		 */
-		.ops = &meson_vid_pll_div_ro_ops,
+		.ops = &meson_vid_pll_div_ops,
 		.parent_data = (const struct clk_parent_data []) {
 			{ .fw_name = "hdmi_pll", }
 		},
