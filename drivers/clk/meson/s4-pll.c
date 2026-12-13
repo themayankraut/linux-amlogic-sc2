@@ -43,6 +43,12 @@
 #define ANACTRL_MPLL_CTRL7                         0x19c
 #define ANACTRL_MPLL_CTRL8                         0x1a0
 #define ANACTRL_HDMIPLL_CTRL0                      0x1c0
+#define ANACTRL_HDMIPLL_CTRL1                      0x1c4
+#define ANACTRL_HDMIPLL_CTRL2                      0x1c8
+#define ANACTRL_HDMIPLL_CTRL3                      0x1cc
+#define ANACTRL_HDMIPLL_CTRL4                      0x1d0
+#define ANACTRL_HDMIPLL_CTRL5                      0x1d4
+#define ANACTRL_HDMIPLL_CTRL6                      0x1d8
 
 /*
  * These clock are a fixed value (fixed_pll is 2GHz) that is initialized by ROMcode.
@@ -428,6 +434,20 @@ static struct clk_regmap s4_hifi_pll = {
 	},
 };
 
+/* DCO range used for the HDMI modes: 2970 MHz up to 5940 MHz */
+static const struct pll_mult_range s4_hdmi_pll_mult_range = {
+	.min = 123,
+	.max = 248,
+};
+
+static const struct reg_sequence s4_hdmi_pll_init_regs[] = {
+	{ .reg = ANACTRL_HDMIPLL_CTRL2,	.def = 0x00000000 },
+	{ .reg = ANACTRL_HDMIPLL_CTRL3,	.def = 0x0a691c00 },
+	{ .reg = ANACTRL_HDMIPLL_CTRL4,	.def = 0x33771290 },
+	{ .reg = ANACTRL_HDMIPLL_CTRL5,	.def = 0x39270000 },
+	{ .reg = ANACTRL_HDMIPLL_CTRL6,	.def = 0x50540000 },
+};
+
 static struct clk_regmap s4_hdmi_pll_dco = {
 	.data = &(struct meson_clk_pll_data){
 		.en = {
@@ -445,6 +465,11 @@ static struct clk_regmap s4_hdmi_pll_dco = {
 			.shift   = 10,
 			.width   = 5,
 		},
+		.frac = {
+			.reg_off = ANACTRL_HDMIPLL_CTRL1,
+			.shift   = 0,
+			.width   = 17,
+		},
 		.l = {
 			.reg_off = ANACTRL_HDMIPLL_CTRL0,
 			.shift   = 31,
@@ -455,7 +480,9 @@ static struct clk_regmap s4_hdmi_pll_dco = {
 			.shift   = 29,
 			.width   = 1,
 		},
-		.range = &s4_gp0_pll_mult_range,
+		.range = &s4_hdmi_pll_mult_range,
+		.init_regs = s4_hdmi_pll_init_regs,
+		.init_count = ARRAY_SIZE(s4_hdmi_pll_init_regs),
 	},
 	.hw.init = &(struct clk_init_data){
 		.name = "hdmi_pll_dco",
