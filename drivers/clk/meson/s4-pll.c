@@ -16,6 +16,7 @@
 #include "meson-clkc-utils.h"
 #include <dt-bindings/clock/amlogic,s4-pll-clkc.h>
 
+#define ANACTRL_SYSPLL_CTRL0                       0x000
 #define ANACTRL_FIXPLL_CTRL0                       0x040
 #define ANACTRL_FIXPLL_CTRL1                       0x044
 #define ANACTRL_FIXPLL_CTRL3                       0x04c
@@ -118,6 +119,65 @@ static struct clk_regmap s4_fixed_pll = {
 		 * This clock won't ever change at runtime so
 		 * CLK_SET_RATE_PARENT is not required
 		 */
+	},
+};
+
+/*
+ * The system PLL feeds the CPU clock. Its registers can only be written by the
+ * secure firmware, which sets it up at boot: describe it read-only.
+ */
+static struct clk_regmap s4_sys_pll_dco = {
+	.data = &(struct meson_clk_pll_data){
+		.en = {
+			.reg_off = ANACTRL_SYSPLL_CTRL0,
+			.shift   = 28,
+			.width   = 1,
+		},
+		.m = {
+			.reg_off = ANACTRL_SYSPLL_CTRL0,
+			.shift   = 0,
+			.width   = 8,
+		},
+		.n = {
+			.reg_off = ANACTRL_SYSPLL_CTRL0,
+			.shift   = 10,
+			.width   = 5,
+		},
+		.l = {
+			.reg_off = ANACTRL_SYSPLL_CTRL0,
+			.shift   = 31,
+			.width   = 1,
+		},
+		.rst = {
+			.reg_off = ANACTRL_SYSPLL_CTRL0,
+			.shift   = 29,
+			.width   = 1,
+		},
+	},
+	.hw.init = &(struct clk_init_data){
+		.name = "sys_pll_dco",
+		.ops = &meson_clk_pll_ro_ops,
+		.parent_data = (const struct clk_parent_data []) {
+			{ .fw_name = "xtal", }
+		},
+		.num_parents = 1,
+	},
+};
+
+static struct clk_regmap s4_sys_pll = {
+	.data = &(struct clk_regmap_div_data){
+		.offset = ANACTRL_SYSPLL_CTRL0,
+		.shift = 16,
+		.width = 3,
+		.flags = CLK_DIVIDER_POWER_OF_TWO,
+	},
+	.hw.init = &(struct clk_init_data){
+		.name = "sys_pll",
+		.ops = &clk_regmap_divider_ro_ops,
+		.parent_hws = (const struct clk_hw *[]) {
+			&s4_sys_pll_dco.hw
+		},
+		.num_parents = 1,
 	},
 };
 
@@ -838,6 +898,8 @@ static struct clk_hw *s4_pll_hw_clks[] = {
 	[CLKID_MPLL3_DIV]		= &s4_mpll3_div.hw,
 	[CLKID_MPLL3]			= &s4_mpll3.hw,
 	[CLKID_HDMI_PLL_OD2]		= &s4_hdmi_pll_od2.hw,
+	[CLKID_SYS_PLL_DCO]		= &s4_sys_pll_dco.hw,
+	[CLKID_SYS_PLL]			= &s4_sys_pll.hw,
 };
 
 static const struct reg_sequence s4_pll_init_regs[] = {
