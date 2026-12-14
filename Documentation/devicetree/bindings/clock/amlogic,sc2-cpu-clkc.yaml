@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/amlogic,sc2-cpu-clkc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Amlogic SC2 CPU Clock Controller
+
+maintainers:
+  - Mayank Raut <msingh2127@gmail.com>
+
+description:
+  The CPU clock control register of the Amlogic SC2 SoC can only be accessed
+  by the secure firmware. The CPU clock controller is a child node of the
+  secure monitor and drives the CPU clock tree through the firmware.
+
+properties:
+  compatible:
+    const: amlogic,sc2-cpu-clkc
+
+  clocks:
+    items:
+      - description: input oscillator
+      - description: fixed PLL divided by 2
+      - description: fixed PLL divided by 3
+      - description: system PLL
+
+  clock-names:
+    items:
+      - const: xtal
+      - const: fclk_div2
+      - const: fclk_div3
+      - const: sys_pll
+
+  "#clock-cells":
+    const: 1
+
+required:
+  - compatible
+  - clocks
+  - clock-names
+  - "#clock-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/amlogic,s4-pll-clkc.h>
+
+    firmware {
+        secure-monitor {
+            compatible = "amlogic,meson-gxbb-sm";
+
+            clock-controller {
+                compatible = "amlogic,sc2-cpu-clkc";
+                clocks = <&xtal>,
+                         <&clkc_pll CLKID_FCLK_DIV2>,
+                         <&clkc_pll CLKID_FCLK_DIV3>,
+                         <&clkc_pll CLKID_SYS_PLL>;
+                clock-names = "xtal", "fclk_div2", "fclk_div3", "sys_pll";
+                #clock-cells = <1>;
+            };
+        };
+    };
