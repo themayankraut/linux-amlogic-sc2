@@ -21,6 +21,10 @@ properties:
           - const: amlogic,meson-gx-sm
           - const: amlogic,meson-gxbb-sm
 
+  clock-controller:
+    type: object
+    $ref: /schemas/clock/amlogic,sc2-cpu-clkc.yaml#
+
   power-controller:
     type: object
     $ref: /schemas/power/amlogic,meson-sec-pwrc.yaml#
