@@ -14,6 +14,7 @@
 #include <linux/netdevice.h>
 #include <linux/bitfield.h>
 #include <linux/smscphy.h>
+#include <linux/workqueue.h>
 
 #define TSTCNTL		20
 #define  TSTCNTL_READ		BIT(15)
@@ -110,6 +111,94 @@ out:
 	return ret;
 }
 
+/*
+ * The G12A internal PHY can get stuck in autonegotiation when the link
+ * partner only starts to transmit a few seconds after the PHY was reset, as
+ * seen after a warm reboot: the partner is then never detected. The PHY runs
+ * in interrupt mode, so nothing touches it again. Restart autonegotiation
+ * periodically while the link is down.
+ */
+#define MESON_G12A_ANEG_RESTART_MS	5000
+
+struct meson_g12a_phy_priv {
+	struct delayed_work aneg_work;
+	struct phy_device *phydev;
+};
+
+static void meson_g12a_aneg_work(struct work_struct *work)
+{
+	struct meson_g12a_phy_priv *priv =
+		container_of(to_delayed_work(work), struct meson_g12a_phy_priv,
+			     aneg_work);
+	struct phy_device *phydev = priv->phydev;
+	bool restart = false;
+
+	mutex_lock(&phydev->lock);
+	if (phy_is_started(phydev) && phydev->autoneg == AUTONEG_ENABLE &&
+	    genphy_update_link(phydev) == 0 && !phydev->link) {
+		genphy_restart_aneg(phydev);
+		restart = true;
+	}
+	mutex_unlock(&phydev->lock);
+
+	if (restart)
+		queue_delayed_work(system_power_efficient_wq, &priv->aneg_work,
+				   msecs_to_jiffies(MESON_G12A_ANEG_RESTART_MS));
+}
+
+static int meson_g12a_read_status(struct phy_device *phydev)
+{
+	struct meson_g12a_phy_priv *priv = dev_get_drvdata(&phydev->mdio.dev);
+	int ret;
+
+	ret = lan87xx_read_status(phydev);
+	if (ret)
+		return ret;
+
+	if (!phydev->link && phydev->autoneg == AUTONEG_ENABLE)
+		queue_delayed_work(system_power_efficient_wq, &priv->aneg_work,
+				   msecs_to_jiffies(MESON_G12A_ANEG_RESTART_MS));
+
+	return 0;
+}
+
+static int meson_g12a_probe(struct phy_device *phydev)
+{
+	struct device *dev = &phydev->mdio.dev;
+	struct meson_g12a_phy_priv *priv;
+	int ret;
+
+	ret = smsc_phy_probe(phydev);
+	if (ret)
+		return ret;
+
+	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+	if (!priv)
+		return -ENOMEM;
+
+	priv->phydev = phydev;
+	INIT_DELAYED_WORK(&priv->aneg_work, meson_g12a_aneg_work);
+	dev_set_drvdata(dev, priv);
+
+	return 0;
+}
+
+static void meson_g12a_remove(struct phy_device *phydev)
+{
+	struct meson_g12a_phy_priv *priv = dev_get_drvdata(&phydev->mdio.dev);
+
+	cancel_delayed_work_sync(&priv->aneg_work);
+}
+
+static int meson_g12a_suspend(struct phy_device *phydev)
+{
+	struct meson_g12a_phy_priv *priv = dev_get_drvdata(&phydev->mdio.dev);
+
+	cancel_delayed_work_sync(&priv->aneg_work);
+
+	return genphy_suspend(phydev);
+}
+
 static int meson_gxl_config_init(struct phy_device *phydev)
 {
 	int ret;
@@ -204,17 +293,18 @@ static struct phy_driver meson_gxl_phy[] = {
 		.name		= "Meson G12A Internal PHY",
 		/* PHY_BASIC_FEATURES */
 		.flags		= PHY_IS_INTERNAL,
-		.probe		= smsc_phy_probe,
+		.probe		= meson_g12a_probe,
+		.remove		= meson_g12a_remove,
 		.config_init	= smsc_phy_config_init,
 		.soft_reset     = genphy_soft_reset,
-		.read_status	= lan87xx_read_status,
+		.read_status	= meson_g12a_read_status,
 		.config_intr	= smsc_phy_config_intr,
 		.handle_interrupt = smsc_phy_handle_interrupt,
 
 		.get_tunable	= smsc_phy_get_tunable,
 		.set_tunable	= smsc_phy_set_tunable,
 
-		.suspend        = genphy_suspend,
+		.suspend        = meson_g12a_suspend,
 		.resume         = genphy_resume,
 		.read_mmd	= genphy_read_mmd_unsupported,
 		.write_mmd	= genphy_write_mmd_unsupported,
