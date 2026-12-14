@@ -95,6 +95,38 @@
 		};
 	};
 
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-124999998 {
+			opp-hz = /bits/ 64 <124999998>;
+		};
+
+		opp-249999996 {
+			opp-hz = /bits/ 64 <249999996>;
+		};
+
+		opp-285714281 {
+			opp-hz = /bits/ 64 <285714281>;
+		};
+
+		opp-399999994 {
+			opp-hz = /bits/ 64 <399999994>;
+		};
+
+		opp-499999992 {
+			opp-hz = /bits/ 64 <499999992>;
+		};
+
+		opp-666666656 {
+			opp-hz = /bits/ 64 <666666656>;
+		};
+
+		opp-799999987 {
+			opp-hz = /bits/ 64 <799999987>;
+		};
+	};
+
 	timer {
 		compatible = "arm,armv8-timer";
 		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
@@ -196,6 +228,16 @@
 							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
 							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
 							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map2 {
+					trip = <&cpu_passive>;
+					cooling-device = <&mali THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map3 {
+					trip = <&cpu_hot>;
+					cooling-device = <&mali THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -695,6 +737,22 @@
 				hdmi_tx_tmds_port: port@1 {
 					reg = <1>;
 				};
+			};
+
+			mali: gpu@400000 {
+				compatible = "amlogic,meson-sc2-mali", "amlogic,meson-g12a-mali",
+					     "arm,mali-bifrost";
+				reg = <0x0 0x400000 0x0 0x40000>;
+				interrupts = <GIC_SPI 146 IRQ_TYPE_LEVEL_HIGH>,
+					     <GIC_SPI 145 IRQ_TYPE_LEVEL_HIGH>,
+					     <GIC_SPI 144 IRQ_TYPE_LEVEL_HIGH>;
+				interrupt-names = "job", "mmu", "gpu";
+				clocks = <&clkc_periphs CLKID_MALI_SEL>,
+					 <&clkc_periphs CLKID_MALI>;
+				clock-names = "gpu", "bus";
+				resets = <&reset RESET_MALI_APB>, <&reset RESET_MALI>;
+				operating-points-v2 = <&gpu_opp_table>;
+				#cooling-cells = <2>;
 			};
 		};
 
