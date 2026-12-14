@@ -40,5 +40,7 @@
 #define CLKID_MPLL3_DIV			30
 #define CLKID_MPLL3			31
 #define CLKID_HDMI_PLL_OD2		32
+#define CLKID_SYS_PLL_DCO		33
+#define CLKID_SYS_PLL			34
 
 #endif /* _DT_BINDINGS_CLOCK_AMLOGIC_S4_PLL_CLKC_H */
