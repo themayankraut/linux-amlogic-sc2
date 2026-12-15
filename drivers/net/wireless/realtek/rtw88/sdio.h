@@ -166,6 +166,9 @@ struct rtw_sdio {
 
 	/* REG_SDIO_FREE_TXPG as last read, minus the pages used since */
 	u32 free_txpg[3];
+
+	/* frames of one queue sent with a single transfer */
+	u8 *tx_agg_buf;
 };
 
 extern const struct dev_pm_ops rtw_sdio_pm_ops;
