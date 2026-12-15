@@ -1356,16 +1356,137 @@ static void rtw_sdio_indicate_tx_status(struct rtw_dev *rtwdev,
 	ieee80211_tx_status_irqsafe(hw, skb);
 }
 
+#define RTW_SDIO_TX_AGG_MAX_SIZE	32764
+#define RTW_SDIO_TX_AGG_MAX_NUM		31
+#define RTW_SDIO_TX_AGG_BUF_SIZE	(RTW_SDIO_TX_AGG_MAX_SIZE + 512)
+
+static bool rtw_sdio_tx_agg_allowed(struct rtw_dev *rtwdev,
+				    enum rtw_tx_queue_type queue)
+{
+	if (rtw_chip_wcpu_8051(rtwdev))
+		return false;
+
+	switch (queue) {
+	case RTW_TX_QUEUE_BK:
+	case RTW_TX_QUEUE_BE:
+	case RTW_TX_QUEUE_VI:
+	case RTW_TX_QUEUE_VO:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static u8 rtw_sdio_tx_skb_qsel(struct sk_buff *skb)
+{
+	struct rtw_tx_desc *tx_desc = (struct rtw_tx_desc *)skb->data;
+
+	return le32_get_bits(tx_desc->w1, RTW_TX_DESC_W1_QSEL);
+}
+
+/* Copy the frames of a queue that fit into one transfer to tx_agg_buf, each
+ * one 8 byte aligned, and write them at once. The frames are moved to @sent;
+ * on error the caller puts them back.
+ */
+static int rtw_sdio_tx_agg(struct rtw_dev *rtwdev, enum rtw_tx_queue_type queue,
+			   struct sk_buff *skb, struct sk_buff_head *sent)
+{
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+	struct sk_buff_head *list = &rtwsdio->tx_queue[queue];
+	u8 *buf = rtwsdio->tx_agg_buf;
+	u8 qsel = rtw_sdio_tx_skb_qsel(skb);
+	unsigned int len = 0, pages = 0, num = 0, start;
+	struct rtw_tx_pkt_info pkt_info = {};
+	struct rtw_tx_desc *tx_desc;
+	unsigned long flags;
+	size_t txsize;
+	bool bus_claim;
+	u32 txaddr;
+	int ret;
+
+	while (skb) {
+		start = ALIGN(len, 8);
+		memset(buf + len, 0, start - len);
+		memcpy(buf + start, skb->data, skb->len);
+		len = start + skb->len;
+		pages += DIV_ROUND_UP(skb->len, rtwdev->chip->page_size);
+		num++;
+		__skb_queue_tail(sent, skb);
+
+		spin_lock_irqsave(&list->lock, flags);
+		skb = skb_peek(list);
+		if (skb && num < RTW_SDIO_TX_AGG_MAX_NUM &&
+		    ALIGN(len, 8) + skb->len <= RTW_SDIO_TX_AGG_MAX_SIZE &&
+		    rtw_sdio_tx_skb_qsel(skb) == qsel)
+			__skb_unlink(skb, list);
+		else
+			skb = NULL;
+		spin_unlock_irqrestore(&list->lock, flags);
+	}
+
+	if (num > 1) {
+		tx_desc = (struct rtw_tx_desc *)buf;
+		le32p_replace_bits(&tx_desc->w7, num, RTW_TX_DESC_W7_DMA_TXAGG_NUM);
+		pkt_info.pkt_offset = le32_get_bits(tx_desc->w1,
+						    RTW_TX_DESC_W1_PKT_OFFSET);
+		rtw_tx_fill_txdesc_checksum(rtwdev, &pkt_info, buf);
+	}
+
+	ret = rtw_sdio_check_free_txpg_cached(rtwdev, queue, pages);
+	if (ret)
+		return ret;
+
+	txaddr = rtw_sdio_get_tx_addr(rtwdev, len, queue);
+	if (!txaddr)
+		return -EINVAL;
+
+	txsize = sdio_align_size(rtwsdio->sdio_func, len);
+	memset(buf + len, 0, txsize - len);
+
+	bus_claim = rtw_sdio_bus_claim_needed(rtwsdio);
+	if (bus_claim)
+		sdio_claim_host(rtwsdio->sdio_func);
+
+	ret = sdio_memcpy_toio(rtwsdio->sdio_func, txaddr, buf, txsize);
+
+	if (bus_claim)
+		sdio_release_host(rtwsdio->sdio_func);
+
+	if (ret)
+		rtw_warn(rtwdev, "Failed to write %zu byte(s) to SDIO port 0x%08x",
+			 txsize, txaddr);
+
+	return ret;
+}
+
 static void rtw_sdio_process_tx_queue(struct rtw_dev *rtwdev,
 				      enum rtw_tx_queue_type queue)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+	struct sk_buff_head sent;
 	struct sk_buff *skb;
 	int ret;
 
 	skb = skb_dequeue(&rtwsdio->tx_queue[queue]);
 	if (!skb)
 		return;
+
+	if (rtw_sdio_tx_agg_allowed(rtwdev, queue) &&
+	    !skb_queue_empty(&rtwsdio->tx_queue[queue])) {
+		__skb_queue_head_init(&sent);
+
+		ret = rtw_sdio_tx_agg(rtwdev, queue, skb, &sent);
+		if (ret) {
+			/* back to the head of the queue, in their order */
+			while ((skb = __skb_dequeue_tail(&sent)))
+				skb_queue_head(&rtwsdio->tx_queue[queue], skb);
+			return;
+		}
+
+		while ((skb = __skb_dequeue(&sent)))
+			rtw_sdio_indicate_tx_status(rtwdev, skb);
+		return;
+	}
 
 	ret = rtw_sdio_write_port(rtwdev, skb, queue);
 	if (ret) {
@@ -1450,6 +1571,12 @@ static int rtw_sdio_init_tx(struct rtw_dev *rtwdev)
 	if (!rtwsdio->tx_handler_data)
 		goto err_destroy_wq;
 
+	rtwsdio->tx_agg_buf = kmalloc(RTW_SDIO_TX_AGG_BUF_SIZE, GFP_KERNEL);
+	if (!rtwsdio->tx_agg_buf) {
+		kfree(rtwsdio->tx_handler_data);
+		goto err_destroy_wq;
+	}
+
 	rtwsdio->tx_handler_data->rtwdev = rtwdev;
 	INIT_WORK(&rtwsdio->tx_handler_data->work, rtw_sdio_tx_handler);
 
@@ -1467,6 +1594,7 @@ static void rtw_sdio_deinit_tx(struct rtw_dev *rtwdev)
 
 	destroy_workqueue(rtwsdio->txwq);
 	kfree(rtwsdio->tx_handler_data);
+	kfree(rtwsdio->tx_agg_buf);
 
 	for (i = 0; i < RTK_MAX_TX_QUEUE_NUM; i++)
 		ieee80211_purge_tx_queue(rtwdev->hw, &rtwsdio->tx_queue[i]);
