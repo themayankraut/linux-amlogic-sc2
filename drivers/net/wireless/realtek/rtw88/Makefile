@@ -40,6 +40,9 @@ rtw88_8822c-objs		:= rtw8822c.o rtw8822c_table.o
 obj-$(CONFIG_RTW88_8822CE)	+= rtw88_8822ce.o
 rtw88_8822ce-objs		:= rtw8822ce.o
 
+obj-$(CONFIG_RTW88_8822ES)	+= rtw88_8822es.o
+rtw88_8822es-objs		:= rtw8822es.o
+
 obj-$(CONFIG_RTW88_8822CS)	+= rtw88_8822cs.o
 rtw88_8822cs-objs		:= rtw8822cs.o
 
