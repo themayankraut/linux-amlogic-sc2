@@ -28,6 +28,10 @@ config RTW88_8822B
 
 config RTW88_8822C
 	tristate
+	select RTW88_8822X
+
+config RTW88_8822X
+	tristate
 
 config RTW88_8723X
 	tristate
