@@ -22,6 +22,8 @@
 
 /* SDIO Tx Control */
 #define REG_SDIO_TX_CTRL			(SDIO_LOCAL_OFFSET + 0x0000)
+#define BIT_SDIO_TX_CTRL_DUMMY			BIT(13)
+#define BIT_SDIO_TX_CTRL_SEQ_USED		BIT(14)
 
 /*SDIO status timeout*/
 #define REG_SDIO_TIMEOUT			(SDIO_LOCAL_OFFSET + 0x0002)
@@ -169,6 +171,9 @@ struct rtw_sdio {
 
 	/* frames of one queue sent with a single transfer */
 	u8 *tx_agg_buf;
+	/* "dummy" TX address format active, and its sequence bit */
+	bool tx_dummy;
+	u8 tx_seq;
 };
 
 extern const struct dev_pm_ops rtw_sdio_pm_ops;

@@ -468,10 +468,15 @@ static void rtw_sdio_write32(struct rtw_dev *rtwdev, u32 addr, u32 val)
 		rtw_warn(rtwdev, "sdio write32 failed (0x%x): %d", addr, ret);
 }
 
+/* With the "dummy" format the address carries a sequence bit that has to
+ * follow the order of the transfers: call this with the host claimed, right
+ * before the transfer. @size is the length of the frames, without padding.
+ */
 static u32 rtw_sdio_get_tx_addr(struct rtw_dev *rtwdev, size_t size,
 				enum rtw_tx_queue_type queue)
 {
-	u32 txaddr;
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+	u32 txaddr, dummy;
 
 	switch (queue) {
 	case RTW_TX_QUEUE_BCN:
@@ -500,7 +505,16 @@ static u32 rtw_sdio_get_tx_addr(struct rtw_dev *rtwdev, size_t size,
 		return 0;
 	}
 
-	txaddr += DIV_ROUND_UP(size, 4);
+	if (rtwsdio->tx_dummy && ALIGN(size, 4) >= RTW_SDIO_BLOCK_SIZE) {
+		/* the padding up to the block boundary, in dwords */
+		dummy = ALIGN(size, 4) % RTW_SDIO_BLOCK_SIZE;
+		if (dummy)
+			dummy = (RTW_SDIO_BLOCK_SIZE - dummy) / 4;
+		txaddr |= rtwsdio->tx_seq | (dummy << 1);
+		rtwsdio->tx_seq ^= 1;
+	} else {
+		txaddr += DIV_ROUND_UP(size, 4);
+	}
 
 	return txaddr;
 };
@@ -707,15 +721,12 @@ static int rtw_sdio_write_port(struct rtw_dev *rtwdev, struct sk_buff *skb,
 			       enum rtw_tx_queue_type queue)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+	size_t len = skb->len;
 	size_t pad_size;
 	bool bus_claim;
 	size_t txsize;
 	u32 txaddr;
 	int ret;
-
-	txaddr = rtw_sdio_get_tx_addr(rtwdev, skb->len, queue);
-	if (!txaddr)
-		return -EINVAL;
 
 	txsize = sdio_align_size(rtwsdio->sdio_func, skb->len);
 	pad_size = txsize - skb->len;
@@ -743,7 +754,12 @@ static int rtw_sdio_write_port(struct rtw_dev *rtwdev, struct sk_buff *skb,
 	if (bus_claim)
 		sdio_claim_host(rtwsdio->sdio_func);
 
-	ret = sdio_memcpy_toio(rtwsdio->sdio_func, txaddr, skb->data, txsize);
+	txaddr = rtw_sdio_get_tx_addr(rtwdev, len, queue);
+	if (txaddr)
+		ret = sdio_memcpy_toio(rtwsdio->sdio_func, txaddr, skb->data,
+				       txsize);
+	else
+		ret = -EINVAL;
 
 	if (bus_claim)
 		sdio_release_host(rtwsdio->sdio_func);
@@ -840,12 +856,17 @@ static int rtw_sdio_start(struct rtw_dev *rtwdev)
 	return 0;
 }
 
+static void rtw_sdio_tx_dummy_disable(struct rtw_dev *rtwdev);
+
 static void rtw_sdio_stop(struct rtw_dev *rtwdev)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 
 	rtw_sdio_disable_interrupt(rtwdev);
 	flush_work(&rtwsdio->rx_work);
+
+	/* the power off and a later power on start with the default format */
+	rtw_sdio_tx_dummy_disable(rtwdev);
 }
 
 static void rtw_sdio_deep_ps_enter(struct rtw_dev *rtwdev)
@@ -909,6 +930,46 @@ static void rtw_sdio_link_ps(struct rtw_dev *rtwdev, bool enter)
 	/* nothing to do */
 }
 
+/* The "dummy" TX address format of the chips with a 3081 CPU allows bigger
+ * transfers. It is only used between the end of the power on (the firmware
+ * download and the reserved pages are written before) and rtw_sdio_stop(),
+ * so that every power on, and a new probe, starts with the default format.
+ * The chip expects the sequence bit to start at 1 after the power on.
+ */
+static void rtw_sdio_tx_dummy_enable(struct rtw_dev *rtwdev, u32 *val)
+{
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+
+	rtwsdio->tx_dummy = false;
+	if (rtw_chip_wcpu_8051(rtwdev))
+		return;
+	/* the format can only be changed before it was used */
+	if (*val & BIT_SDIO_TX_CTRL_SEQ_USED) {
+		rtw_dbg(rtwdev, RTW_DBG_SDIO, "TX dummy format not available\n");
+		return;
+	}
+
+	*val |= BIT_SDIO_TX_CTRL_DUMMY;
+	rtwsdio->tx_seq = 1;
+	rtwsdio->tx_dummy = true;
+}
+
+static void rtw_sdio_tx_dummy_disable(struct rtw_dev *rtwdev)
+{
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+	u32 val;
+
+	if (!rtwsdio->tx_dummy)
+		return;
+
+	/* no transfer may use the format after it was switched off */
+	flush_work(&rtwsdio->tx_handler_data->work);
+
+	val = rtw_read32(rtwdev, REG_SDIO_TX_CTRL);
+	rtw_write32(rtwdev, REG_SDIO_TX_CTRL, val & ~BIT_SDIO_TX_CTRL_DUMMY);
+	rtwsdio->tx_dummy = false;
+}
+
 static void rtw_sdio_interface_cfg(struct rtw_dev *rtwdev)
 {
 	u32 val;
@@ -917,6 +978,7 @@ static void rtw_sdio_interface_cfg(struct rtw_dev *rtwdev)
 
 	val = rtw_read32(rtwdev, REG_SDIO_TX_CTRL);
 	val &= 0xfff8;
+	rtw_sdio_tx_dummy_enable(rtwdev, &val);
 	rtw_write32(rtwdev, REG_SDIO_TX_CTRL, val);
 }
 
@@ -1356,9 +1418,13 @@ static void rtw_sdio_indicate_tx_status(struct rtw_dev *rtwdev,
 	ieee80211_tx_status_irqsafe(hw, skb);
 }
 
+/* the length field of the address limits a transfer to 8191 dwords; the
+ * "dummy" format has no such field, the vendor driver then uses 51200 bytes
+ */
 #define RTW_SDIO_TX_AGG_MAX_SIZE	32764
+#define RTW_SDIO_TX_AGG_MAX_SIZE_DUMMY	51200
 #define RTW_SDIO_TX_AGG_MAX_NUM		31
-#define RTW_SDIO_TX_AGG_BUF_SIZE	(RTW_SDIO_TX_AGG_MAX_SIZE + 512)
+#define RTW_SDIO_TX_AGG_BUF_SIZE	(RTW_SDIO_TX_AGG_MAX_SIZE_DUMMY + 512)
 
 static bool rtw_sdio_tx_agg_allowed(struct rtw_dev *rtwdev,
 				    enum rtw_tx_queue_type queue)
@@ -1395,6 +1461,8 @@ static int rtw_sdio_tx_agg(struct rtw_dev *rtwdev, enum rtw_tx_queue_type queue,
 	struct sk_buff_head *list = &rtwsdio->tx_queue[queue];
 	u8 *buf = rtwsdio->tx_agg_buf;
 	u8 qsel = rtw_sdio_tx_skb_qsel(skb);
+	unsigned int max_size = rtwsdio->tx_dummy ? RTW_SDIO_TX_AGG_MAX_SIZE_DUMMY :
+				RTW_SDIO_TX_AGG_MAX_SIZE;
 	unsigned int len = 0, pages = 0, num = 0, start;
 	struct rtw_tx_pkt_info pkt_info = {};
 	struct rtw_tx_desc *tx_desc;
@@ -1416,7 +1484,7 @@ static int rtw_sdio_tx_agg(struct rtw_dev *rtwdev, enum rtw_tx_queue_type queue,
 		spin_lock_irqsave(&list->lock, flags);
 		skb = skb_peek(list);
 		if (skb && num < RTW_SDIO_TX_AGG_MAX_NUM &&
-		    ALIGN(len, 8) + skb->len <= RTW_SDIO_TX_AGG_MAX_SIZE &&
+		    ALIGN(len, 8) + skb->len <= max_size &&
 		    rtw_sdio_tx_skb_qsel(skb) == qsel)
 			__skb_unlink(skb, list);
 		else
@@ -1436,10 +1504,6 @@ static int rtw_sdio_tx_agg(struct rtw_dev *rtwdev, enum rtw_tx_queue_type queue,
 	if (ret)
 		return ret;
 
-	txaddr = rtw_sdio_get_tx_addr(rtwdev, len, queue);
-	if (!txaddr)
-		return -EINVAL;
-
 	txsize = sdio_align_size(rtwsdio->sdio_func, len);
 	memset(buf + len, 0, txsize - len);
 
@@ -1447,7 +1511,11 @@ static int rtw_sdio_tx_agg(struct rtw_dev *rtwdev, enum rtw_tx_queue_type queue,
 	if (bus_claim)
 		sdio_claim_host(rtwsdio->sdio_func);
 
-	ret = sdio_memcpy_toio(rtwsdio->sdio_func, txaddr, buf, txsize);
+	txaddr = rtw_sdio_get_tx_addr(rtwdev, len, queue);
+	if (txaddr)
+		ret = sdio_memcpy_toio(rtwsdio->sdio_func, txaddr, buf, txsize);
+	else
+		ret = -EINVAL;
 
 	if (bus_claim)
 		sdio_release_host(rtwsdio->sdio_func);
