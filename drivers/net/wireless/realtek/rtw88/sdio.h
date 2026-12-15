@@ -163,6 +163,9 @@ struct rtw_sdio {
 	struct workqueue_struct *rxwq;
 	struct work_struct rx_work;
 	struct sk_buff_head rx_queue;
+
+	/* REG_SDIO_FREE_TXPG as last read, minus the pages used since */
+	u32 free_txpg[3];
 };
 
 extern const struct dev_pm_ops rtw_sdio_pm_ops;
