@@ -1326,7 +1326,8 @@ void rtw_debugfs_add_sec1(struct rtw_dev *rtwdev, struct dentry *debugfs_topdir)
 	rtw_debugfs_add_r(bb_1d);
 	rtw_debugfs_add_r(bb_1e);
 	rtw_debugfs_add_r(bb_1f);
-	if (rtwdev->chip->id == RTW_CHIP_TYPE_8822C) {
+	if (rtwdev->chip->id == RTW_CHIP_TYPE_8822C ||
+	    rtwdev->chip->id == RTW_CHIP_TYPE_8822E) {
 		rtw_debugfs_add_r(bb_2c);
 		rtw_debugfs_add_r(bb_2d);
 		rtw_debugfs_add_r(bb_40);

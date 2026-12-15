@@ -46,6 +46,9 @@ rtw88_8822cs-objs		:= rtw8822cs.o
 obj-$(CONFIG_RTW88_8822CU)	+= rtw88_8822cu.o
 rtw88_8822cu-objs		:= rtw8822cu.o
 
+obj-$(CONFIG_RTW88_8822E)	+= rtw88_8822e.o
+rtw88_8822e-objs		:= rtw8822e.o rtw8822e_table.o
+
 obj-$(CONFIG_RTW88_8822X)	+= rtw88_8822x.o
 rtw88_8822x-objs		:= rtw8822x.o
 

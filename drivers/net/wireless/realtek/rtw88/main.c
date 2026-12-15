@@ -1653,7 +1653,8 @@ static u16 rtw_get_max_scan_ie_len(struct rtw_dev *rtwdev)
 	len = rtwdev->chip->max_scan_ie_len;
 
 	if (!rtw_fw_feature_check(&rtwdev->fw, FW_FEATURE_SCAN_OFFLOAD) &&
-	    rtwdev->chip->id == RTW_CHIP_TYPE_8822C)
+	    (rtwdev->chip->id == RTW_CHIP_TYPE_8822C ||
+	     rtwdev->chip->id == RTW_CHIP_TYPE_8822E))
 		len = IEEE80211_MAX_DATA_LEN;
 	else if (rtw_fw_feature_ext_check(&rtwdev->fw, FW_FEATURE_EXT_OLD_PAGE_NUM))
 		len -= RTW_OLD_PROBE_PG_CNT * TX_PAGE_SIZE;
