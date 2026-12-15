@@ -4,6 +4,8 @@
 
 #include <linux/bcd.h>
 
+#include <linux/bitfield.h>
+
 #include "main.h"
 #include "reg.h"
 #include "fw.h"
@@ -1190,6 +1192,152 @@ static bool check_positive(struct rtw_dev *rtwdev, struct rtw_phy_cond cond,
 	return true;
 }
 
+/* Tables in the newer vendor format start with headlines listing the
+ * {cut, RFE type} variants they contain; one variant is selected for the
+ * whole table and the body selects its entries with check words.
+ */
+#define RTW_PHY_HDL_VALID		0xf
+#define RTW_PHY_COND_IF			0x8
+#define RTW_PHY_COND_ELIF		0x9
+#define RTW_PHY_COND_ELSE		0xa
+#define RTW_PHY_COND_END		0xb
+#define RTW_PHY_COND_CHECK		0x4
+#define RTW_PHY_COND_TYPE		GENMASK(31, 28)
+#define RTW_PHY_COND_TARGET		GENMASK(27, 0)
+#define RTW_PHY_COND_CUT		GENMASK(27, 24)
+#define RTW_PHY_COND_RFE		GENMASK(7, 0)
+#define RTW_PHY_COND_CUT_DONT_CARE	0xf
+#define RTW_PHY_COND_RFE_DONT_CARE	0xff
+
+static bool rtw_phy_tbl_has_headline(const struct rtw_table *tbl)
+{
+	const struct phy_cfg_pair *p = tbl->data;
+
+	return tbl->size >= 2 &&
+	       FIELD_GET(RTW_PHY_COND_TYPE, p->addr) == RTW_PHY_HDL_VALID;
+}
+
+static u32 rtw_phy_hdl_key(u8 cut, u8 rfe)
+{
+	return FIELD_PREP(RTW_PHY_COND_CUT, cut) |
+	       FIELD_PREP(RTW_PHY_COND_RFE, rfe);
+}
+
+static int rtw_phy_sel_headline(struct rtw_dev *rtwdev,
+				const struct rtw_table *tbl,
+				u32 *hdl_size, u32 *hdl_idx)
+{
+	const struct phy_cfg_pair *p = tbl->data;
+	u32 n = tbl->size / 2, i, key, mask;
+	u8 cut = rtwdev->hal.cut_version;
+	u8 rfe = rtwdev->efuse.rfe_option;
+	u8 cut_para, cut_max = 0;
+	bool found = false;
+
+	for (i = 0; i < n; i++)
+		if (FIELD_GET(RTW_PHY_COND_TYPE, p[i].addr) != RTW_PHY_HDL_VALID)
+			break;
+	*hdl_size = i;
+
+	mask = RTW_PHY_COND_CUT | RTW_PHY_COND_RFE;
+
+	/* RFE and cut match */
+	key = rtw_phy_hdl_key(cut, rfe);
+	for (i = 0; i < *hdl_size; i++) {
+		if ((p[i].addr & mask) == key) {
+			*hdl_idx = i;
+			return 0;
+		}
+	}
+
+	/* RFE matches, cut does not care */
+	key = rtw_phy_hdl_key(RTW_PHY_COND_CUT_DONT_CARE, rfe);
+	for (i = 0; i < *hdl_size; i++) {
+		if ((p[i].addr & mask) == key) {
+			*hdl_idx = i;
+			return 0;
+		}
+	}
+
+	/* RFE matches, highest cut in the table */
+	for (i = 0; i < *hdl_size; i++) {
+		if (FIELD_GET(RTW_PHY_COND_RFE, p[i].addr) != rfe)
+			continue;
+		cut_para = FIELD_GET(RTW_PHY_COND_CUT, p[i].addr);
+		if (cut_para >= cut_max) {
+			cut_max = cut_para;
+			*hdl_idx = i;
+			found = true;
+		}
+	}
+	if (found)
+		return 0;
+
+	/* RFE does not care, highest cut in the table */
+	for (i = 0; i < *hdl_size; i++) {
+		if (FIELD_GET(RTW_PHY_COND_RFE, p[i].addr) !=
+		    RTW_PHY_COND_RFE_DONT_CARE)
+			continue;
+		cut_para = FIELD_GET(RTW_PHY_COND_CUT, p[i].addr);
+		if (cut_para >= cut_max) {
+			cut_max = cut_para;
+			*hdl_idx = i;
+			found = true;
+		}
+	}
+
+	return found ? 0 : -EINVAL;
+}
+
+static void rtw_parse_tbl_phy_hdl(struct rtw_dev *rtwdev,
+				  const struct rtw_table *tbl)
+{
+	const struct phy_cfg_pair *p = tbl->data;
+	u32 n = tbl->size / 2, hdl_size = 0, hdl_idx = 0, i;
+	u32 target = 0, cfg_target;
+	bool is_matched = true, target_found = false;
+
+	if (rtw_phy_sel_headline(rtwdev, tbl, &hdl_size, &hdl_idx)) {
+		rtw_err(rtwdev, "no PHY table variant for cut %u RFE %u\n",
+			rtwdev->hal.cut_version, rtwdev->efuse.rfe_option);
+		return;
+	}
+
+	cfg_target = FIELD_GET(RTW_PHY_COND_TARGET, p[hdl_idx].addr);
+	for (i = hdl_size; i < n; i++) {
+		switch (FIELD_GET(RTW_PHY_COND_TYPE, p[i].addr)) {
+		case RTW_PHY_COND_IF:
+		case RTW_PHY_COND_ELIF:
+			target = FIELD_GET(RTW_PHY_COND_TARGET, p[i].addr);
+			break;
+		case RTW_PHY_COND_ELSE:
+			is_matched = false;
+			if (!target_found) {
+				rtw_warn(rtwdev, "no PHY table entry for %x/%x\n",
+					 p[i].addr, p[i].data);
+				return;
+			}
+			break;
+		case RTW_PHY_COND_END:
+			is_matched = true;
+			target_found = false;
+			break;
+		case RTW_PHY_COND_CHECK:
+			if (target_found) {
+				is_matched = false;
+				break;
+			}
+			is_matched = target == cfg_target;
+			target_found = is_matched;
+			break;
+		default:
+			if (is_matched)
+				(*tbl->do_cfg)(rtwdev, tbl, p[i].addr, p[i].data);
+			break;
+		}
+	}
+}
+
 void rtw_parse_tbl_phy_cond(struct rtw_dev *rtwdev, const struct rtw_table *tbl)
 {
 	const union phy_table_tile *p = tbl->data;
@@ -1199,6 +1347,11 @@ void rtw_parse_tbl_phy_cond(struct rtw_dev *rtwdev, const struct rtw_table *tbl)
 	bool is_matched = true, is_skipped = false;
 
 	BUILD_BUG_ON(sizeof(union phy_table_tile) != sizeof(struct phy_cfg_pair));
+
+	if (rtw_phy_tbl_has_headline(tbl)) {
+		rtw_parse_tbl_phy_hdl(rtwdev, tbl);
+		return;
+	}
 
 	for (; p < end; p++) {
 		if (p->cond.pos) {
