@@ -772,7 +772,10 @@ static int rtw_sdio_start(struct rtw_dev *rtwdev)
 
 static void rtw_sdio_stop(struct rtw_dev *rtwdev)
 {
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+
 	rtw_sdio_disable_interrupt(rtwdev);
+	flush_work(&rtwsdio->rx_work);
 }
 
 static void rtw_sdio_deep_ps_enter(struct rtw_dev *rtwdev)
@@ -981,30 +984,21 @@ static void rtw_sdio_rx_skb(struct rtw_dev *rtwdev, struct sk_buff *skb,
 	ieee80211_rx_irqsafe(rtwdev->hw, skb);
 }
 
-static void rtw_sdio_rxfifo_recv(struct rtw_dev *rtwdev, u32 rx_len)
+/* the length of a received aggregate, while it waits in rx_queue */
+#define RTW_SDIO_RX_LEN(skb)		(*(u32 *)(skb)->cb)
+#define RTW_SDIO_RX_QUEUE_MAX		64
+
+static void rtw_sdio_rx_aggregate(struct rtw_dev *rtwdev, struct sk_buff *skb,
+				  u32 rx_len)
 {
-	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
 	const struct rtw_chip_info *chip = rtwdev->chip;
 	u32 pkt_desc_sz = chip->rx_pkt_desc_sz;
 	struct ieee80211_rx_status rx_status;
 	struct rtw_rx_pkt_stat pkt_stat;
-	struct sk_buff *skb, *split_skb;
+	struct sk_buff *split_skb;
 	u32 pkt_offset, curr_pkt_len;
-	size_t bufsz;
 	u8 *rx_desc;
 	int ret;
-
-	bufsz = sdio_align_size(rtwsdio->sdio_func, rx_len);
-
-	skb = dev_alloc_skb(bufsz);
-	if (!skb)
-		return;
-
-	ret = rtw_sdio_read_port(rtwdev, skb->data, bufsz);
-	if (ret) {
-		dev_kfree_skb_any(skb);
-		return;
-	}
 
 	while (true) {
 		rx_desc = skb->data;
@@ -1048,6 +1042,47 @@ static void rtw_sdio_rxfifo_recv(struct rtw_dev *rtwdev, u32 rx_len)
 		skb_reserve(skb, curr_pkt_len);
 		rx_len -= curr_pkt_len;
 	}
+}
+
+static void rtw_sdio_rx_work(struct work_struct *work)
+{
+	struct rtw_sdio *rtwsdio = container_of(work, struct rtw_sdio, rx_work);
+	struct rtw_dev *rtwdev = container_of((void *)rtwsdio, struct rtw_dev, priv);
+	struct sk_buff *skb;
+
+	while ((skb = skb_dequeue(&rtwsdio->rx_queue)))
+		rtw_sdio_rx_aggregate(rtwdev, skb, RTW_SDIO_RX_LEN(skb));
+}
+
+/* Only read the aggregate here: parsing it in the worker lets the next bus
+ * transfer start right away. The ordered workqueue keeps the frame order.
+ */
+static void rtw_sdio_rxfifo_recv(struct rtw_dev *rtwdev, u32 rx_len)
+{
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+	struct sk_buff *skb;
+	size_t bufsz;
+	int ret;
+
+	bufsz = sdio_align_size(rtwsdio->sdio_func, rx_len);
+
+	skb = dev_alloc_skb(bufsz);
+	if (!skb)
+		return;
+
+	ret = rtw_sdio_read_port(rtwdev, skb->data, bufsz);
+	if (ret) {
+		dev_kfree_skb_any(skb);
+		return;
+	}
+
+	/* do not let the queue grow without bound if the worker falls behind */
+	if (skb_queue_len(&rtwsdio->rx_queue) >= RTW_SDIO_RX_QUEUE_MAX)
+		flush_work(&rtwsdio->rx_work);
+
+	RTW_SDIO_RX_LEN(skb) = rx_len;
+	skb_queue_tail(&rtwsdio->rx_queue, skb);
+	queue_work(rtwsdio->rxwq, &rtwsdio->rx_work);
 }
 
 static void rtw_sdio_rx_isr(struct rtw_dev *rtwdev)
@@ -1303,6 +1338,31 @@ static void rtw_sdio_free_irq(struct rtw_dev *rtwdev,
 	sdio_release_host(sdio_func);
 }
 
+static int rtw_sdio_init_rx(struct rtw_dev *rtwdev)
+{
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+
+	rtwsdio->rxwq = alloc_ordered_workqueue("rtw88_sdio: rx wq", WQ_HIGHPRI);
+	if (!rtwsdio->rxwq) {
+		rtw_err(rtwdev, "failed to create RX work queue\n");
+		return -ENOMEM;
+	}
+
+	skb_queue_head_init(&rtwsdio->rx_queue);
+	INIT_WORK(&rtwsdio->rx_work, rtw_sdio_rx_work);
+
+	return 0;
+}
+
+static void rtw_sdio_deinit_rx(struct rtw_dev *rtwdev)
+{
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+
+	cancel_work_sync(&rtwsdio->rx_work);
+	destroy_workqueue(rtwsdio->rxwq);
+	skb_queue_purge(&rtwsdio->rx_queue);
+}
+
 static int rtw_sdio_init_tx(struct rtw_dev *rtwdev)
 {
 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
@@ -1386,15 +1446,19 @@ int rtw_sdio_probe(struct sdio_func *sdio_func,
 		goto err_sdio_declaim;
 	}
 
+	ret = rtw_sdio_init_rx(rtwdev);
+	if (ret)
+		goto err_destroy_txwq;
+
 	ret = rtw_chip_info_setup(rtwdev);
 	if (ret) {
 		rtw_err(rtwdev, "failed to setup chip information");
-		goto err_destroy_txwq;
+		goto err_destroy_rxwq;
 	}
 
 	ret = rtw_sdio_request_irq(rtwdev, sdio_func);
 	if (ret)
-		goto err_destroy_txwq;
+		goto err_destroy_rxwq;
 
 	ret = rtw_register_hw(rtwdev, hw);
 	if (ret) {
@@ -1406,6 +1470,8 @@ int rtw_sdio_probe(struct sdio_func *sdio_func,
 
 err_free_irq:
 	rtw_sdio_free_irq(rtwdev, sdio_func);
+err_destroy_rxwq:
+	rtw_sdio_deinit_rx(rtwdev);
 err_destroy_txwq:
 	rtw_sdio_deinit_tx(rtwdev);
 err_sdio_declaim:
@@ -1433,6 +1499,7 @@ void rtw_sdio_remove(struct sdio_func *sdio_func)
 	rtw_sdio_disable_interrupt(rtwdev);
 	rtw_sdio_free_irq(rtwdev, sdio_func);
 	rtw_sdio_declaim(rtwdev, sdio_func);
+	rtw_sdio_deinit_rx(rtwdev);
 	rtw_sdio_deinit_tx(rtwdev);
 	rtw_core_deinit(rtwdev);
 	ieee80211_free_hw(hw);
