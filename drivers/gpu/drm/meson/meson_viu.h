@@ -69,4 +69,6 @@ void meson_viu_gxm_enable_osd1_afbc(struct meson_drm *priv);
 void meson_viu_gxm_disable_osd1_afbc(struct meson_drm *priv);
 void meson_viu_init(struct meson_drm *priv);
 
+u32 meson_vd_reg(struct meson_drm *priv, u32 reg);
+
 #endif /* __MESON_VIU_H */

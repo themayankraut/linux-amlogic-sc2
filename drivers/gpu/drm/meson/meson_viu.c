@@ -411,6 +411,42 @@ void meson_viu_gxm_disable_osd1_afbc(struct meson_drm *priv)
 			    priv->io_base + _REG(VIU_MISC_CTRL1));
 }
 
+/*
+ * Offset of a VD1 or VD2 read interface register. The registers are given
+ * with their G12A names; on SC2 both read interfaces moved, and the format
+ * control and range map registers sit at other positions in the block.
+ */
+u32 meson_vd_reg(struct meson_drm *priv, u32 reg)
+{
+	u32 base, off;
+
+	if (!meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+		return _REG(reg);
+
+	if (reg >= VD1_IF0_GEN_REG && reg < VD1_IF0_GEN_REG + 0x20) {
+		base = SC2_VD1_IF0_GEN_REG;
+		off = reg - VD1_IF0_GEN_REG;
+	} else if (reg >= VD2_IF0_GEN_REG && reg < VD2_IF0_GEN_REG + 0x20) {
+		base = SC2_VD2_IF0_GEN_REG;
+		off = reg - VD2_IF0_GEN_REG;
+	} else {
+		WARN_ONCE(1, "not a video read interface register: 0x%x\n", reg);
+		return _REG(reg);
+	}
+
+	switch (off) {
+	case 0x18:	/* VIU_VDx_FMT_CTRL */
+	case 0x19:	/* VIU_VDx_FMT_W */
+		off += 0x5;
+		break;
+	case 0x1a ... 0x1e:	/* RANGE_MAP_Y/CB/CR, GEN_REG2, PROT_CNTL */
+		off -= 0x4;
+		break;
+	}
+
+	return _REG(base + off);
+}
+
 void meson_viu_init(struct meson_drm *priv)
 {
 	uint32_t reg;
@@ -460,12 +496,14 @@ void meson_viu_init(struct meson_drm *priv)
 	/* di_mif0_en=0 mif0_to_vpp_en=0 di_mad_en=0 and afbc vd1 set=0*/
 	writel_bits_relaxed(VIU_CTRL0_VD1_AFBC_MASK, 0,
 			    priv->io_base + _REG(VIU_MISC_CTRL0));
-	writel_relaxed(0, priv->io_base + _REG(AFBC_ENABLE));
+	writel_relaxed(0, priv->io_base +
+		       _REG(meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2) ?
+			    SC2_AFBC_ENABLE : AFBC_ENABLE));
 
 	writel_relaxed(0x00FF00C0,
-			priv->io_base + _REG(VD1_IF0_LUMA_FIFO_SIZE));
+			priv->io_base + meson_vd_reg(priv, VD1_IF0_LUMA_FIFO_SIZE));
 	writel_relaxed(0x00FF00C0,
-			priv->io_base + _REG(VD2_IF0_LUMA_FIFO_SIZE));
+			priv->io_base + meson_vd_reg(priv, VD2_IF0_LUMA_FIFO_SIZE));
 
 	if (meson_vpu_is_g12a_gen(priv)) {
 		u32 val = (u32)VIU_OSD_BLEND_REORDER(0, 1) |

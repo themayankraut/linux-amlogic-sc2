@@ -376,6 +376,11 @@
 #define VIU_OSD1_OETF_LUT_ADDR_PORT 0x1add
 #define VIU_OSD1_OETF_LUT_DATA_PORT 0x1ade
 #define AFBC_ENABLE 0x1ae0
+
+/* SC2: the video read interfaces and the VD1 AFBC decoder moved */
+#define SC2_VD1_IF0_GEN_REG 0x4800
+#define SC2_AFBC_ENABLE 0x4840
+#define SC2_VD2_IF0_GEN_REG 0x4880
 #define AFBC_MODE 0x1ae1
 #define AFBC_SIZE_IN 0x1ae2
 #define AFBC_DEC_DEF_COLOR 0x1ae3
