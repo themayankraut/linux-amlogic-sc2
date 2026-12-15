@@ -549,12 +549,119 @@ static int rtw_sdio_read_port(struct rtw_dev *rtwdev, u8 *buf, size_t count)
 	return ret;
 }
 
+static int rtw_sdio_read_free_txpg(struct rtw_dev *rtwdev)
+{
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+	bool bus_claim = rtw_sdio_bus_claim_needed(rtwsdio);
+	__le32 val[3];
+	int ret, i;
+
+	if (bus_claim)
+		sdio_claim_host(rtwsdio->sdio_func);
+
+	ret = sdio_memcpy_fromio(rtwsdio->sdio_func, val,
+				 rtw_sdio_to_bus_offset(rtwdev, REG_SDIO_FREE_TXPG),
+				 sizeof(val));
+
+	if (bus_claim)
+		sdio_release_host(rtwsdio->sdio_func);
+
+	if (ret)
+		return ret;
+
+	for (i = 0; i < ARRAY_SIZE(val); i++)
+		rtwsdio->free_txpg[i] = le32_to_cpu(val[i]);
+
+	return 0;
+}
+
+/* where REG_SDIO_FREE_TXPG keeps the dedicated free pages of a queue */
+static int rtw_sdio_txpg_field(u8 queue, u8 *word, u8 *shift)
+{
+	switch (queue) {
+	case RTW_TX_QUEUE_BCN:
+	case RTW_TX_QUEUE_H2C:
+	case RTW_TX_QUEUE_HI0:
+		*word = 0;	/* high */
+		*shift = 0;
+		return 0;
+	case RTW_TX_QUEUE_VI:
+	case RTW_TX_QUEUE_VO:
+		*word = 0;	/* normal */
+		*shift = 16;
+		return 0;
+	case RTW_TX_QUEUE_BE:
+	case RTW_TX_QUEUE_BK:
+		*word = 1;	/* low */
+		*shift = 0;
+		return 0;
+	case RTW_TX_QUEUE_MGMT:
+		*word = 2;	/* extra */
+		*shift = 0;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+/* Chips with a 3081 CPU: reading the three free page registers for every
+ * frame costs more than writing the frame. Keep the counts of the last read
+ * and take the pages of each frame from them, dedicated pages first; read
+ * the registers again only when the kept counts are not enough. The
+ * hardware only frees pages in between, so the kept counts are never higher
+ * than the real ones.
+ */
+static int rtw_sdio_check_free_txpg_cached(struct rtw_dev *rtwdev, u8 queue,
+					   unsigned int pages_needed)
+{
+	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+	unsigned int own = 0, pub = 0, from_own;
+	u8 word, shift;
+	int ret, tries;
+
+	if (rtw_sdio_txpg_field(queue, &word, &shift)) {
+		rtw_warn(rtwdev, "Unknown mapping for queue %u\n", queue);
+		return -EINVAL;
+	}
+
+	for (tries = 0; tries < 2; tries++) {
+		own = (rtwsdio->free_txpg[word] >> shift) & 0xfff;
+		pub = (rtwsdio->free_txpg[1] >> 16) & 0xfff;
+
+		if (pages_needed <= own + pub) {
+			from_own = min(own, pages_needed);
+			rtwsdio->free_txpg[word] -= from_own << shift;
+			rtwsdio->free_txpg[1] -= (pages_needed - from_own) << 16;
+			return 0;
+		}
+
+		if (tries)
+			break;
+
+		ret = rtw_sdio_read_free_txpg(rtwdev);
+		if (ret)
+			return ret;
+	}
+
+	rtw_dbg(rtwdev, RTW_DBG_SDIO,
+		"Not enough free pages (%u needed, %u free) in queue %u\n",
+		pages_needed, own + pub, queue);
+
+	return -EBUSY;
+}
+
 static int rtw_sdio_check_free_txpg(struct rtw_dev *rtwdev, u8 queue,
 				    size_t count)
 {
 	unsigned int pages_free, pages_needed;
 
-	if (rtw_chip_wcpu_8051(rtwdev)) {
+	pages_needed = DIV_ROUND_UP(count, rtwdev->chip->page_size);
+
+	if (!rtw_chip_wcpu_8051(rtwdev))
+		return rtw_sdio_check_free_txpg_cached(rtwdev, queue,
+							pages_needed);
+
+	{
 		u32 free_txpg;
 
 		free_txpg = rtw_sdio_read32(rtwdev, REG_SDIO_FREE_TXPG);
@@ -584,44 +691,7 @@ static int rtw_sdio_check_free_txpg(struct rtw_dev *rtwdev, u8 queue,
 
 		/* add the pages from the public queue */
 		pages_free += (free_txpg >> 24) & 0xff;
-	} else {
-		u32 free_txpg[3];
-
-		free_txpg[0] = rtw_sdio_read32(rtwdev, REG_SDIO_FREE_TXPG);
-		free_txpg[1] = rtw_sdio_read32(rtwdev, REG_SDIO_FREE_TXPG + 4);
-		free_txpg[2] = rtw_sdio_read32(rtwdev, REG_SDIO_FREE_TXPG + 8);
-
-		switch (queue) {
-		case RTW_TX_QUEUE_BCN:
-		case RTW_TX_QUEUE_H2C:
-		case RTW_TX_QUEUE_HI0:
-			/* high */
-			pages_free = free_txpg[0] & 0xfff;
-			break;
-		case RTW_TX_QUEUE_VI:
-		case RTW_TX_QUEUE_VO:
-			/* normal */
-			pages_free = (free_txpg[0] >> 16) & 0xfff;
-			break;
-		case RTW_TX_QUEUE_BE:
-		case RTW_TX_QUEUE_BK:
-			/* low */
-			pages_free = free_txpg[1] & 0xfff;
-			break;
-		case RTW_TX_QUEUE_MGMT:
-			/* extra */
-			pages_free = free_txpg[2] & 0xfff;
-			break;
-		default:
-			rtw_warn(rtwdev, "Unknown mapping for queue %u\n", queue);
-			return -EINVAL;
-		}
-
-		/* add the pages from the public queue */
-		pages_free += (free_txpg[1] >> 16) & 0xfff;
 	}
-
-	pages_needed = DIV_ROUND_UP(count, rtwdev->chip->page_size);
 
 	if (pages_needed > pages_free) {
 		rtw_dbg(rtwdev, RTW_DBG_SDIO,
