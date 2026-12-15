@@ -470,137 +470,139 @@ void meson_crtc_irq(struct meson_drm *priv)
 						    MESON_CANVAS_ENDIAN_SWAP64);
 			}
 
-			writel_relaxed(0, priv->io_base + _REG(AFBC_ENABLE));
+			writel_relaxed(0, priv->io_base +
+				       _REG(meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2) ?
+					    SC2_AFBC_ENABLE : AFBC_ENABLE));
 		}
 
 		writel_relaxed(priv->viu.vd1_if0_gen_reg,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_GEN_REG));
+				meson_vd_reg(priv, VD1_IF0_GEN_REG));
 		writel_relaxed(priv->viu.vd1_if0_gen_reg,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_GEN_REG));
+				meson_vd_reg(priv, VD2_IF0_GEN_REG));
 		writel_relaxed(priv->viu.vd1_if0_gen_reg2,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_GEN_REG2));
+				meson_vd_reg(priv, VD1_IF0_GEN_REG2));
 		writel_relaxed(priv->viu.viu_vd1_fmt_ctrl,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VIU_VD1_FMT_CTRL));
+				meson_vd_reg(priv, VIU_VD1_FMT_CTRL));
 		writel_relaxed(priv->viu.viu_vd1_fmt_ctrl,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VIU_VD2_FMT_CTRL));
+				meson_vd_reg(priv, VIU_VD2_FMT_CTRL));
 		writel_relaxed(priv->viu.viu_vd1_fmt_w,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VIU_VD1_FMT_W));
+				meson_vd_reg(priv, VIU_VD1_FMT_W));
 		writel_relaxed(priv->viu.viu_vd1_fmt_w,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VIU_VD2_FMT_W));
+				meson_vd_reg(priv, VIU_VD2_FMT_W));
 		writel_relaxed(priv->viu.vd1_if0_canvas0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_CANVAS0));
+				meson_vd_reg(priv, VD1_IF0_CANVAS0));
 		writel_relaxed(priv->viu.vd1_if0_canvas0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_CANVAS1));
+				meson_vd_reg(priv, VD1_IF0_CANVAS1));
 		writel_relaxed(priv->viu.vd1_if0_canvas0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_CANVAS0));
+				meson_vd_reg(priv, VD2_IF0_CANVAS0));
 		writel_relaxed(priv->viu.vd1_if0_canvas0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_CANVAS1));
+				meson_vd_reg(priv, VD2_IF0_CANVAS1));
 		writel_relaxed(priv->viu.vd1_if0_luma_x0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_LUMA_X0));
+				meson_vd_reg(priv, VD1_IF0_LUMA_X0));
 		writel_relaxed(priv->viu.vd1_if0_luma_x0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_LUMA_X1));
+				meson_vd_reg(priv, VD1_IF0_LUMA_X1));
 		writel_relaxed(priv->viu.vd1_if0_luma_x0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_LUMA_X0));
+				meson_vd_reg(priv, VD2_IF0_LUMA_X0));
 		writel_relaxed(priv->viu.vd1_if0_luma_x0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_LUMA_X1));
+				meson_vd_reg(priv, VD2_IF0_LUMA_X1));
 		writel_relaxed(priv->viu.vd1_if0_luma_y0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_LUMA_Y0));
+				meson_vd_reg(priv, VD1_IF0_LUMA_Y0));
 		writel_relaxed(priv->viu.vd1_if0_luma_y0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_LUMA_Y1));
+				meson_vd_reg(priv, VD1_IF0_LUMA_Y1));
 		writel_relaxed(priv->viu.vd1_if0_luma_y0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_LUMA_Y0));
+				meson_vd_reg(priv, VD2_IF0_LUMA_Y0));
 		writel_relaxed(priv->viu.vd1_if0_luma_y0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_LUMA_Y1));
+				meson_vd_reg(priv, VD2_IF0_LUMA_Y1));
 		writel_relaxed(priv->viu.vd1_if0_chroma_x0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_CHROMA_X0));
+				meson_vd_reg(priv, VD1_IF0_CHROMA_X0));
 		writel_relaxed(priv->viu.vd1_if0_chroma_x0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_CHROMA_X1));
+				meson_vd_reg(priv, VD1_IF0_CHROMA_X1));
 		writel_relaxed(priv->viu.vd1_if0_chroma_x0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_CHROMA_X0));
+				meson_vd_reg(priv, VD2_IF0_CHROMA_X0));
 		writel_relaxed(priv->viu.vd1_if0_chroma_x0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_CHROMA_X1));
+				meson_vd_reg(priv, VD2_IF0_CHROMA_X1));
 		writel_relaxed(priv->viu.vd1_if0_chroma_y0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_CHROMA_Y0));
+				meson_vd_reg(priv, VD1_IF0_CHROMA_Y0));
 		writel_relaxed(priv->viu.vd1_if0_chroma_y0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_CHROMA_Y1));
+				meson_vd_reg(priv, VD1_IF0_CHROMA_Y1));
 		writel_relaxed(priv->viu.vd1_if0_chroma_y0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_CHROMA_Y0));
+				meson_vd_reg(priv, VD2_IF0_CHROMA_Y0));
 		writel_relaxed(priv->viu.vd1_if0_chroma_y0,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_CHROMA_Y1));
+				meson_vd_reg(priv, VD2_IF0_CHROMA_Y1));
 		writel_relaxed(priv->viu.vd1_if0_repeat_loop,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_RPT_LOOP));
+				meson_vd_reg(priv, VD1_IF0_RPT_LOOP));
 		writel_relaxed(priv->viu.vd1_if0_repeat_loop,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_RPT_LOOP));
+				meson_vd_reg(priv, VD2_IF0_RPT_LOOP));
 		writel_relaxed(priv->viu.vd1_if0_luma0_rpt_pat,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_LUMA0_RPT_PAT));
+				meson_vd_reg(priv, VD1_IF0_LUMA0_RPT_PAT));
 		writel_relaxed(priv->viu.vd1_if0_luma0_rpt_pat,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_LUMA0_RPT_PAT));
+				meson_vd_reg(priv, VD2_IF0_LUMA0_RPT_PAT));
 		writel_relaxed(priv->viu.vd1_if0_luma0_rpt_pat,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_LUMA1_RPT_PAT));
+				meson_vd_reg(priv, VD1_IF0_LUMA1_RPT_PAT));
 		writel_relaxed(priv->viu.vd1_if0_luma0_rpt_pat,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_LUMA1_RPT_PAT));
+				meson_vd_reg(priv, VD2_IF0_LUMA1_RPT_PAT));
 		writel_relaxed(priv->viu.vd1_if0_chroma0_rpt_pat,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_CHROMA0_RPT_PAT));
+				meson_vd_reg(priv, VD1_IF0_CHROMA0_RPT_PAT));
 		writel_relaxed(priv->viu.vd1_if0_chroma0_rpt_pat,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_CHROMA0_RPT_PAT));
+				meson_vd_reg(priv, VD2_IF0_CHROMA0_RPT_PAT));
 		writel_relaxed(priv->viu.vd1_if0_chroma0_rpt_pat,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_CHROMA1_RPT_PAT));
+				meson_vd_reg(priv, VD1_IF0_CHROMA1_RPT_PAT));
 		writel_relaxed(priv->viu.vd1_if0_chroma0_rpt_pat,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_CHROMA1_RPT_PAT));
+				meson_vd_reg(priv, VD2_IF0_CHROMA1_RPT_PAT));
 		writel_relaxed(0, priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_LUMA_PSEL));
+				meson_vd_reg(priv, VD1_IF0_LUMA_PSEL));
 		writel_relaxed(0, priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_CHROMA_PSEL));
+				meson_vd_reg(priv, VD1_IF0_CHROMA_PSEL));
 		writel_relaxed(0, priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_LUMA_PSEL));
+				meson_vd_reg(priv, VD2_IF0_LUMA_PSEL));
 		writel_relaxed(0, priv->io_base + meson_crtc->viu_offset +
-				_REG(VD2_IF0_CHROMA_PSEL));
+				meson_vd_reg(priv, VD2_IF0_CHROMA_PSEL));
 		writel_relaxed(priv->viu.vd1_range_map_y,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_RANGE_MAP_Y));
+				meson_vd_reg(priv, VD1_IF0_RANGE_MAP_Y));
 		writel_relaxed(priv->viu.vd1_range_map_cb,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_RANGE_MAP_CB));
+				meson_vd_reg(priv, VD1_IF0_RANGE_MAP_CB));
 		writel_relaxed(priv->viu.vd1_range_map_cr,
 				priv->io_base + meson_crtc->viu_offset +
-				_REG(VD1_IF0_RANGE_MAP_CR));
+				meson_vd_reg(priv, VD1_IF0_RANGE_MAP_CR));
 		writel_relaxed(VPP_VSC_BANK_LENGTH(4) |
 			       VPP_HSC_BANK_LENGTH(4) |
 			       VPP_SC_VD_EN_ENABLE |
@@ -695,7 +697,9 @@ int meson_crtc_create(struct meson_drm *priv)
 	if (meson_vpu_is_g12a_gen(priv)) {
 		meson_crtc->enable_osd1 = meson_g12a_crtc_enable_osd1;
 		meson_crtc->enable_vd1 = meson_g12a_crtc_enable_vd1;
-		meson_crtc->viu_offset = MESON_G12A_VIU_OFFSET;
+		/* meson_vd_reg() already gives the SC2 locations */
+		if (!meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+			meson_crtc->viu_offset = MESON_G12A_VIU_OFFSET;
 		meson_crtc->enable_osd1_afbc =
 					meson_crtc_g12a_enable_osd1_afbc;
 		meson_crtc->disable_osd1_afbc =
