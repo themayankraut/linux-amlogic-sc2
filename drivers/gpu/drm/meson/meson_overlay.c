@@ -754,10 +754,16 @@ static const struct drm_plane_helper_funcs meson_overlay_helper_funcs = {
 static bool meson_overlay_format_mod_supported(struct drm_plane *plane,
 					       u32 format, u64 modifier)
 {
+	struct meson_overlay *meson_overlay = to_meson_overlay(plane);
+
 	if (modifier == DRM_FORMAT_MOD_LINEAR &&
 	    format != DRM_FORMAT_YUV420_8BIT &&
 	    format != DRM_FORMAT_YUV420_10BIT)
 		return true;
+
+	/* The VD1 AFBC decoder of SC2 is not supported yet */
+	if (meson_vpu_is_compatible(meson_overlay->priv, VPU_COMPATIBLE_SC2))
+		return false;
 
 	if ((modifier & DRM_FORMAT_MOD_AMLOGIC_FBC(0, 0)) ==
 			DRM_FORMAT_MOD_AMLOGIC_FBC(0, 0)) {
@@ -832,8 +838,27 @@ static const uint64_t format_modifiers[] = {
 	DRM_FORMAT_MOD_INVALID,
 };
 
+/*
+ * SC2: linear buffers only, and only the formats verified on SC2. Planar
+ * 4:4:4 stalls the VD1 read interface; 4:1:1 and 4:1:0 are not verified;
+ * the Amlogic FBC formats need the VD1 AFBC decoder.
+ */
+static const u32 sc2_drm_formats[] = {
+	DRM_FORMAT_YUYV,
+	DRM_FORMAT_NV12,
+	DRM_FORMAT_NV21,
+	DRM_FORMAT_YUV422,
+	DRM_FORMAT_YUV420,
+};
+
+static const u64 format_modifiers_linear[] = {
+	DRM_FORMAT_MOD_LINEAR,
+	DRM_FORMAT_MOD_INVALID,
+};
+
 int meson_overlay_create(struct meson_drm *priv)
 {
+	bool sc2 = meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2);
 	struct meson_overlay *meson_overlay;
 	struct drm_plane *plane;
 
@@ -849,9 +874,10 @@ int meson_overlay_create(struct meson_drm *priv)
 
 	drm_universal_plane_init(priv->drm, plane, 0xFF,
 				 &meson_overlay_funcs,
-				 supported_drm_formats,
-				 ARRAY_SIZE(supported_drm_formats),
-				 format_modifiers,
+				 sc2 ? sc2_drm_formats : supported_drm_formats,
+				 sc2 ? ARRAY_SIZE(sc2_drm_formats) :
+				       ARRAY_SIZE(supported_drm_formats),
+				 sc2 ? format_modifiers_linear : format_modifiers,
 				 DRM_PLANE_TYPE_OVERLAY, "meson_overlay_plane");
 
 	drm_plane_helper_add(plane, &meson_overlay_helper_funcs);

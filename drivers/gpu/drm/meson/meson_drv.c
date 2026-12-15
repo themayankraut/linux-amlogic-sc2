@@ -376,12 +376,9 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	if (ret)
 		goto exit_afbcd;
 
-	/* The SC2 video plane registers moved, only the OSD plane is supported */
-	if (!meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
-		ret = meson_overlay_create(priv);
-		if (ret)
-			goto exit_afbcd;
-	}
+	ret = meson_overlay_create(priv);
+	if (ret)
+		goto exit_afbcd;
 
 	ret = meson_crtc_create(priv);
 	if (ret)
