@@ -143,6 +143,24 @@ int rtw_read8_physical_efuse(struct rtw_dev *rtwdev, u16 addr, u8 *data)
 }
 EXPORT_SYMBOL(rtw_read8_physical_efuse);
 
+static int rtw_dump_efuse_map(struct rtw_dev *rtwdev, u8 *phy_map,
+			      u8 *log_map)
+{
+	int ret;
+
+	ret = rtw_dump_physical_efuse_map(rtwdev, phy_map);
+	if (ret) {
+		rtw_err(rtwdev, "failed to dump efuse physical map\n");
+		return ret;
+	}
+
+	ret = rtw_dump_logical_efuse_map(rtwdev, phy_map, log_map);
+	if (ret)
+		rtw_err(rtwdev, "failed to dump efuse logical map\n");
+
+	return ret;
+}
+
 int rtw_parse_efuse_map(struct rtw_dev *rtwdev)
 {
 	const struct rtw_chip_info *chip = rtwdev->chip;
@@ -160,18 +178,13 @@ int rtw_parse_efuse_map(struct rtw_dev *rtwdev)
 		goto out_free;
 	}
 
-	ret = rtw_dump_physical_efuse_map(rtwdev, phy_map);
-	if (ret) {
-		rtw_err(rtwdev, "failed to dump efuse physical map\n");
-		goto out_free;
-	}
-
 	memset(log_map, 0xff, log_size);
-	ret = rtw_dump_logical_efuse_map(rtwdev, phy_map, log_map);
-	if (ret) {
-		rtw_err(rtwdev, "failed to dump efuse logical map\n");
+	if (chip->ops->dump_efuse_map)
+		ret = chip->ops->dump_efuse_map(rtwdev, phy_map, log_map);
+	else
+		ret = rtw_dump_efuse_map(rtwdev, phy_map, log_map);
+	if (ret)
 		goto out_free;
-	}
 
 	ret = chip->ops->read_efuse(rtwdev, log_map);
 	if (ret) {
