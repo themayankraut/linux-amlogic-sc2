@@ -1206,6 +1206,13 @@ static int rtw_sdio_request_irq(struct rtw_dev *rtwdev,
 {
 	int ret;
 
+	/* The chip keeps its interrupt mask and status over a warm reboot.
+	 * Mask and acknowledge whatever a previous driver left behind, or the
+	 * card interrupt fires continuously as soon as it is claimed.
+	 */
+	rtw_sdio_disable_interrupt(rtwdev);
+	rtw_write32(rtwdev, REG_SDIO_HISR, rtw_read32(rtwdev, REG_SDIO_HISR));
+
 	sdio_claim_host(sdio_func);
 	ret = sdio_claim_irq(sdio_func, &rtw_sdio_handle_interrupt);
 	sdio_release_host(sdio_func);
