@@ -1343,7 +1343,7 @@ int rtw_wait_firmware_completion(struct rtw_dev *rtwdev)
 	if (chip->wow_fw_name) {
 		fw = &rtwdev->wow_fw;
 		wait_for_completion(&fw->completion);
-		if (!fw->firmware)
+		if (!fw->firmware && chip->id != RTW_CHIP_TYPE_8822E)
 			ret = -EINVAL;
 	}
 
@@ -1854,6 +1854,24 @@ static int rtw_load_firmware(struct rtw_dev *rtwdev, enum rtw_fw_type type)
 	fw->rtwdev = rtwdev;
 	init_completion(&fw->completion);
 
+	/* Some RTL8822E devices ship only the normal firmware. Resolve the
+	 * optional image before advertising wake capabilities to mac80211.
+	 */
+	if (type == RTW_WOWLAN_FW && rtwdev->chip->id == RTW_CHIP_TYPE_8822E) {
+		const struct firmware *image;
+
+		ret = firmware_request_nowarn(&image, fw_name, rtwdev->dev);
+		if (ret == -ENOENT) {
+			rtw_info(rtwdev, "No WoWLAN firmware, disabling wake support\n");
+			complete_all(&fw->completion);
+			return 0;
+		}
+		if (ret)
+			return ret;
+		rtw_load_firmware_cb(image, fw);
+		return 0;
+	}
+
 	ret = request_firmware_nowait(THIS_MODULE, true, fw_name, rtwdev->dev,
 				      GFP_KERNEL, fw, rtw_load_firmware_cb);
 	if (ret) {
@@ -2307,8 +2325,11 @@ int rtw_register_hw(struct rtw_dev *rtwdev, struct ieee80211_hw *hw)
 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_SET_SCAN_DWELL);
 
 #ifdef CONFIG_PM
-	hw->wiphy->wowlan = rtwdev->chip->wowlan_stub;
-	hw->wiphy->max_sched_scan_ssids = rtwdev->chip->max_sched_scan_ssids;
+	if (rtwdev->chip->id != RTW_CHIP_TYPE_8822E || rtwdev->wow_fw.firmware) {
+		hw->wiphy->wowlan = rtwdev->chip->wowlan_stub;
+		hw->wiphy->max_sched_scan_ssids =
+			rtwdev->chip->max_sched_scan_ssids;
+	}
 #endif
 	rtw_set_supported_band(hw, rtwdev->chip);
 	SET_IEEE80211_PERM_ADDR(hw, rtwdev->efuse.addr);
