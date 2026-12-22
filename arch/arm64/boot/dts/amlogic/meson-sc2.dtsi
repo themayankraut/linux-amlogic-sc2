@@ -876,8 +876,7 @@
 			};
 
 			tohdmitx: audio-controller@330744 {
-				compatible = "amlogic,sm1-tohdmitx",
-						 "amlogic,g12a-tohdmitx";
+				compatible = "amlogic,sc2-tohdmitx", "amlogic,g12a-tohdmitx";
 				reg = <0x0 0x330744 0x0 0x4>;
 				#sound-dai-cells = <1>;
 				sound-name-prefix = "TOHDMITX";
