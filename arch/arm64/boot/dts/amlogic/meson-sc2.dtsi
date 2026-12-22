@@ -525,6 +525,13 @@
 				clock-names = "xtal";
 				#clock-cells = <1>;
 				amlogic,secure-monitor = <&sm>;
+				/*
+				 * Run the HDMI PLL DCO at 5.94 GHz like Amlogic does, so
+				 * the HDMI modes are made with the output dividers (/2 for
+				 * 1080p120, /4 for 1080p60) rather than a sub-3 GHz DCO.
+				 */
+				assigned-clocks = <&clkc_pll CLKID_HDMI_PLL_DCO>;
+				assigned-clock-rates-u64 = /bits/ 64 <5940000000>;
 			};
 
 			eth_phy: mdio-multiplexer@28000 {
