@@ -23,11 +23,13 @@
 #include <drm/drm_bridge_connector.h>
 #include <drm/drm_device.h>
 #include <drm/drm_edid.h>
+#include <drm/drm_modes.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_simple_kms_helper.h>
 
 #include <linux/media-bus-format.h>
 #include <linux/videodev2.h>
+#include <linux/workqueue.h>
 
 #include "meson_drv.h"
 #include "meson_registers.h"
@@ -42,7 +44,68 @@ struct meson_encoder_hdmi {
 	struct meson_drm *priv;
 	unsigned long output_bus_fmt;
 	struct cec_notifier *cec_notifier;
+	struct drm_connector_funcs connector_funcs;
+	struct delayed_work edid_retry_work;
+	unsigned int edid_retries;
 };
+
+/*
+ * A sink can be seen connected before its EDID is readable: HDMI switches
+ * keep HPD high while another input is selected, TVs leave standby slowly.
+ * Probing then adds the 1024x768 no-EDID fallback modes and the fbdev
+ * console is created at that size for good. Instead, report no modes and
+ * probe again: every second at first, then every ten seconds, until the
+ * EDID can be read. A sink without any EDID can be driven with video=.
+ */
+#define MESON_HDMI_EDID_RETRY_FAST_MS	1000
+#define MESON_HDMI_EDID_RETRY_SLOW_MS	10000
+#define MESON_HDMI_EDID_FAST_RETRIES	10
+
+static void meson_encoder_hdmi_edid_retry_work(struct work_struct *work)
+{
+	struct meson_encoder_hdmi *encoder_hdmi =
+		container_of(to_delayed_work(work), struct meson_encoder_hdmi,
+			     edid_retry_work);
+
+	drm_kms_helper_hotplug_event(encoder_hdmi->priv->drm);
+}
+
+static int meson_encoder_hdmi_fill_modes(struct drm_connector *connector,
+					 u32 max_x, u32 max_y)
+{
+	struct meson_encoder_hdmi *encoder_hdmi =
+		container_of(connector->funcs, struct meson_encoder_hdmi,
+			     connector_funcs);
+	struct drm_display_mode *mode, *tmp;
+	int count;
+
+	count = drm_helper_probe_single_connector_modes(connector, max_x, max_y);
+
+	if (connector->status != connector_status_connected ||
+	    connector->edid_blob_ptr) {
+		encoder_hdmi->edid_retries = 0;
+		return count;
+	}
+
+	/* Keep user-forced modes (video=) for sinks without an EDID */
+	if (connector->cmdline_mode.specified)
+		return count;
+
+	list_for_each_entry_safe(mode, tmp, &connector->modes, head) {
+		list_del(&mode->head);
+		drm_mode_destroy(connector->dev, mode);
+	}
+
+	if (encoder_hdmi->edid_retries < MESON_HDMI_EDID_FAST_RETRIES)
+		encoder_hdmi->edid_retries++;
+	schedule_delayed_work(&encoder_hdmi->edid_retry_work,
+			      msecs_to_jiffies(encoder_hdmi->edid_retries <
+					       MESON_HDMI_EDID_FAST_RETRIES ?
+					       MESON_HDMI_EDID_RETRY_FAST_MS :
+					       MESON_HDMI_EDID_RETRY_SLOW_MS));
+
+	return 0;
+}
 
 #define bridge_to_meson_encoder_hdmi(x) \
 	container_of(x, struct meson_encoder_hdmi, bridge)
@@ -439,6 +502,13 @@ int meson_encoder_hdmi_probe(struct meson_drm *priv)
 		goto err_put_node;
 	}
 
+	/* Same connector, waiting for the EDID before using fallback modes */
+	INIT_DELAYED_WORK(&meson_encoder_hdmi->edid_retry_work,
+			  meson_encoder_hdmi_edid_retry_work);
+	meson_encoder_hdmi->connector_funcs = *meson_encoder_hdmi->connector->funcs;
+	meson_encoder_hdmi->connector_funcs.fill_modes = meson_encoder_hdmi_fill_modes;
+	meson_encoder_hdmi->connector->funcs = &meson_encoder_hdmi->connector_funcs;
+
 	/*
 	 * We should have now in place:
 	 * encoder->[hdmi encoder bridge]->[dw-hdmi bridge]->[display connector bridge]->[display connector]
@@ -494,6 +564,7 @@ void meson_encoder_hdmi_remove(struct meson_drm *priv)
 
 	if (priv->encoders[MESON_ENC_HDMI]) {
 		meson_encoder_hdmi = priv->encoders[MESON_ENC_HDMI];
+		cancel_delayed_work_sync(&meson_encoder_hdmi->edid_retry_work);
 		drm_bridge_remove(&meson_encoder_hdmi->bridge);
 	}
 }
