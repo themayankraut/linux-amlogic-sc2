@@ -10,6 +10,7 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/phy/phy.h>
 #include <dt-bindings/gpio/amlogic,sc2-periphs-pinctrl.h>
 #include <dt-bindings/clock/amlogic,s4-pll-clkc.h>
 #include <dt-bindings/clock/amlogic,s4-peripherals-clkc.h>
@@ -724,6 +725,21 @@
 				reset-names = "phy";
 				power-domains = <&pwrc PWRC_SC2_USB_COMB_ID>;
 				#phy-cells = <0>;
+			};
+
+			usb3_pcie_phy: phy@2a000 {
+				compatible = "amlogic,sc2-usb3-pcie-phy",
+					     "amlogic,g12a-usb3-pcie-phy";
+				reg = <0x0 0x2a000 0x0 0x2000>;
+				clocks = <&clkc_pll CLKID_PCIE_PLL>;
+				clock-names = "ref_clk";
+				assigned-clocks = <&clkc_pll CLKID_PCIE_PLL>;
+				assigned-clock-rates = <100000000>;
+				resets = <&reset 45>;
+				reset-names = "phy";
+				power-domains = <&pwrc PWRC_SC2_USB_COMB_ID>;
+				#phy-cells = <1>;
+				status = "disabled";
 			};
 
 			usb2_phy1: phy@3e000 {

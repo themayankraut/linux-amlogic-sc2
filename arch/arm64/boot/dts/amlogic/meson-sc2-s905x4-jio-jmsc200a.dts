@@ -220,9 +220,19 @@
 };
 
 /* USB: port 0 host (dwc3), port 1 device (dwc2) for the gadget link to a PC */
+&usb3_pcie_phy {
+	status = "okay";
+};
+
 &usb {
 	status = "okay";
 	dr_mode = "peripheral";
+	phys = <&usb2_phy0>, <&usb2_phy1>, <&usb3_pcie_phy PHY_TYPE_USB3>;
+	phy-names = "usb2-phy0", "usb2-phy1", "usb3-phy0";
+};
+
+&dwc3 {
+	maximum-speed = "super-speed";
 };
 
 &ethmac {
