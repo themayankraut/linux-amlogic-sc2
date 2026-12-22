@@ -6,6 +6,7 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <sound/pcm_params.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
@@ -19,6 +20,9 @@
 
 #define TOHDMITX_CTRL0			0x0
 #define  CTRL0_ENABLE_SHIFT		31
+/* SC2/TM2B-style controllers enable clock and data separately */
+#define  CTRL0_DAT_ENABLE_SHIFT		29
+#define  CTRL0_CLK_ENABLE		BIT(28)
 #define  CTRL0_I2S_DAT_SEL_SHIFT	12
 #define  CTRL0_I2S_DAT_SEL		(0x3 << CTRL0_I2S_DAT_SEL_SHIFT)
 #define  CTRL0_I2S_LRCLK_SEL		GENMASK(9, 8)
@@ -209,6 +213,17 @@ static int g12a_tohdmi_component_probe(struct snd_soc_component *c)
 		     CTRL0_I2S_BLK_CAP_INV | CTRL0_SPDIF_CLK_CAP_INV);
 }
 
+static int sc2_tohdmi_component_probe(struct snd_soc_component *c)
+{
+	/*
+	 * Clock and data are enabled separately (bits 28 and 29) and bit 31
+	 * has no effect: enable both here, the output switch stays as on G12A.
+	 */
+	return snd_soc_component_write(c, TOHDMITX_CTRL0,
+		     CTRL0_I2S_BLK_CAP_INV | CTRL0_SPDIF_CLK_CAP_INV |
+		     CTRL0_CLK_ENABLE | BIT(CTRL0_DAT_ENABLE_SHIFT));
+}
+
 static const struct snd_soc_dapm_route g12a_tohdmitx_routes[] = {
 	{ "I2S SRC", "I2S A", "I2S IN A Playback" },
 	{ "I2S SRC", "I2S B", "I2S IN B Playback" },
@@ -230,6 +245,15 @@ static const struct snd_soc_component_driver g12a_tohdmitx_component_drv = {
 	.endianness		= 1,
 };
 
+static const struct snd_soc_component_driver sc2_tohdmitx_component_drv = {
+	.probe			= sc2_tohdmi_component_probe,
+	.dapm_widgets		= g12a_tohdmitx_widgets,
+	.num_dapm_widgets	= ARRAY_SIZE(g12a_tohdmitx_widgets),
+	.dapm_routes		= g12a_tohdmitx_routes,
+	.num_dapm_routes	= ARRAY_SIZE(g12a_tohdmitx_routes),
+	.endianness		= 1,
+};
+
 static const struct regmap_config g12a_tohdmitx_regmap_cfg = {
 	.reg_bits	= 32,
 	.val_bits	= 32,
@@ -237,7 +261,8 @@ static const struct regmap_config g12a_tohdmitx_regmap_cfg = {
 };
 
 static const struct of_device_id g12a_tohdmitx_of_match[] = {
-	{ .compatible = "amlogic,g12a-tohdmitx", },
+	{ .compatible = "amlogic,sc2-tohdmitx", .data = &sc2_tohdmitx_component_drv },
+	{ .compatible = "amlogic,g12a-tohdmitx", .data = &g12a_tohdmitx_component_drv },
 	{}
 };
 MODULE_DEVICE_TABLE(of, g12a_tohdmitx_of_match);
@@ -265,7 +290,7 @@ static int g12a_tohdmitx_probe(struct platform_device *pdev)
 	}
 
 	return devm_snd_soc_register_component(dev,
-			&g12a_tohdmitx_component_drv, g12a_tohdmitx_dai_drv,
+			of_device_get_match_data(dev), g12a_tohdmitx_dai_drv,
 			ARRAY_SIZE(g12a_tohdmitx_dai_drv));
 }
 
