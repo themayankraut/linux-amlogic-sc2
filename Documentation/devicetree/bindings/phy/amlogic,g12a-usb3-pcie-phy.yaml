@@ -12,8 +12,11 @@ maintainers:
 
 properties:
   compatible:
-    enum:
-      - amlogic,g12a-usb3-pcie-phy
+    oneOf:
+      - const: amlogic,g12a-usb3-pcie-phy
+      - items:
+          - const: amlogic,sc2-usb3-pcie-phy
+          - const: amlogic,g12a-usb3-pcie-phy
 
   reg:
     maxItems: 1
@@ -34,6 +37,9 @@ properties:
 
   "#phy-cells":
     const: 1
+
+  power-domains:
+    maxItems: 1
 
   phy-supply:
     description:
