@@ -50,6 +50,17 @@
 		#size-cells = <2>;
 		ranges;
 
+		/*
+		 * The vendor U-Boot shows its boot logo from here (fb_addr,
+		 * 1920x1080 RGB888) and the display keeps scanning it out until
+		 * the meson DRM driver takes over: keep Linux from reusing it,
+		 * or the reused pages show up as garbage on screen.
+		 */
+		uboot_logo: framebuffer@300000 {
+			reg = <0x0 0x00300000 0x0 0x600000>;
+			no-map;
+		};
+
 		/* secure monitor and OP-TEE (window used by the vendor firmware) */
 		secmon_reserved: secmon@5000000 {
 			reg = <0x0 0x05000000 0x0 0x4800000>;
