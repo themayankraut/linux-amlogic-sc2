@@ -15,6 +15,7 @@
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
+#include <linux/workqueue.h>
 
 #include <drm/bridge/dw_hdmi.h>
 #include <drm/drm_atomic_helper.h>
@@ -160,7 +161,16 @@ struct meson_dw_hdmi {
 	u32 irq_stat;
 	struct dw_hdmi *hdmi;
 	struct drm_bridge *bridge;
+	struct delayed_work hpd_work;
 };
+
+/*
+ * HPD must be stable this long before the connector is probed. HDMI switches
+ * and TVs leaving standby toggle HPD many times, and the EDID is often not
+ * readable yet between the edges: a probe then falls back to 1024x768 modes,
+ * and the fbdev console keeps that size for good.
+ */
+#define MESON_DW_HDMI_HPD_DEBOUNCE_MS	500
 
 static inline int dw_hdmi_is_compatible(struct meson_dw_hdmi *dw_hdmi,
 					const char *compat)
@@ -564,23 +574,32 @@ static irqreturn_t dw_hdmi_top_thread_irq(int irq, void *dev_id)
 	if (!dw_hdmi->hdmi || !dw_hdmi->bridge)
 		return IRQ_HANDLED;
 
-	/* HPD Events */
-	if (stat & (HDMITX_TOP_INTR_HPD_RISE | HDMITX_TOP_INTR_HPD_FALL)) {
-		bool hpd_connected = false;
-
-		if (stat & HDMITX_TOP_INTR_HPD_RISE)
-			hpd_connected = true;
-
-		dw_hdmi_setup_rx_sense(dw_hdmi->hdmi, hpd_connected,
-				       hpd_connected);
-
-		drm_helper_hpd_irq_event(dw_hdmi->bridge->dev);
-		drm_bridge_hpd_notify(dw_hdmi->bridge,
-				      hpd_connected ? connector_status_connected
-						    : connector_status_disconnected);
-	}
+	/* HPD Events: act once HPD has been stable for the debounce time */
+	if (stat & (HDMITX_TOP_INTR_HPD_RISE | HDMITX_TOP_INTR_HPD_FALL))
+		mod_delayed_work(system_wq, &dw_hdmi->hpd_work,
+				 msecs_to_jiffies(MESON_DW_HDMI_HPD_DEBOUNCE_MS));
 
 	return IRQ_HANDLED;
+}
+
+static void meson_dw_hdmi_hpd_work(struct work_struct *work)
+{
+	struct meson_dw_hdmi *dw_hdmi = container_of(to_delayed_work(work),
+						     struct meson_dw_hdmi,
+						     hpd_work);
+	bool hpd_connected;
+
+	if (!dw_hdmi->hdmi || !dw_hdmi->bridge)
+		return;
+
+	hpd_connected = !!dw_hdmi->data->top_read(dw_hdmi, HDMITX_TOP_STAT0);
+
+	dw_hdmi_setup_rx_sense(dw_hdmi->hdmi, hpd_connected, hpd_connected);
+
+	drm_helper_hpd_irq_event(dw_hdmi->bridge->dev);
+	drm_bridge_hpd_notify(dw_hdmi->bridge,
+			      hpd_connected ? connector_status_connected
+					    : connector_status_disconnected);
 }
 
 /* DW HDMI Regmap */
@@ -896,6 +915,8 @@ static int meson_dw_hdmi_bind(struct device *dev, struct device *master,
 	if (irq < 0)
 		return irq;
 
+	INIT_DELAYED_WORK(&meson_dw_hdmi->hpd_work, meson_dw_hdmi_hpd_work);
+
 	ret = devm_request_threaded_irq(dev, irq, dw_hdmi_top_irq,
 					dw_hdmi_top_thread_irq, IRQF_SHARED,
 					"dw_hdmi_top_irq", meson_dw_hdmi);
@@ -943,6 +964,7 @@ static void meson_dw_hdmi_unbind(struct device *dev, struct device *master,
 	int irq = platform_get_irq(pdev, 0);
 
 	devm_free_irq(dev, irq, meson_dw_hdmi);
+	cancel_delayed_work_sync(&meson_dw_hdmi->hpd_work);
 	dw_hdmi_unbind(meson_dw_hdmi->hdmi);
 	drm_bridge_put(meson_dw_hdmi->bridge);
 }
@@ -958,6 +980,8 @@ static int __maybe_unused meson_dw_hdmi_pm_suspend(struct device *dev)
 
 	if (!meson_dw_hdmi)
 		return 0;
+
+	cancel_delayed_work_sync(&meson_dw_hdmi->hpd_work);
 
 	/* Reset TOP */
 	meson_dw_hdmi->data->top_write(meson_dw_hdmi,
