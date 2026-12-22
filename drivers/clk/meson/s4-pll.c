@@ -610,9 +610,13 @@ static struct clk_regmap s4_hifi_pll = {
 	},
 };
 
-/* DCO range used for the HDMI modes: 2970 MHz up to 5940 MHz */
+/*
+ * Keep the DCO at 3 GHz or above (up to 5.94 GHz). Amlogic runs it at
+ * 5.94 GHz and divides down for 1080p60 (/4) and 1080p120 (/2); with a DCO
+ * below 3 GHz at /1 the 2.97 Gbps link is not accepted by the sink.
+ */
 static const struct pll_mult_range s4_hdmi_pll_mult_range = {
-	.min = 123,
+	.min = 125,
 	.max = 248,
 };
 
