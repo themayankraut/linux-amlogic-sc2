@@ -15,6 +15,7 @@
 #include <linux/platform_device.h>
 #include <linux/ioport.h>
 #include <linux/dma-mapping.h>
+#include <linux/mmc/card.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/mmc.h>
 #include <linux/mmc/sdio.h>
@@ -64,6 +65,10 @@
 #define SD_EMMC_V3_ADJUST 0xc
 
 #define SD_EMMC_CALOUT 0x10
+#define SD_EMMC_INTF3 0x38
+#define   INTF3_DS_SHT_M_MASK GENMASK(17, 12)
+#define   INTF3_DS_SHT_EXP_MASK GENMASK(21, 18)
+#define   INTF3_SD_INTF3 BIT(22)
 #define SD_EMMC_START 0x40
 #define   START_DESC_INIT BIT(0)
 #define   START_DESC_BUSY BIT(1)
@@ -103,6 +108,7 @@
 #define   IRQ_END_OF_CHAIN BIT(13)
 #define   IRQ_RESP_STATUS BIT(14)
 #define   IRQ_SDIO BIT(15)
+#define   IRQ_CFG_CMD_SETUP BIT(17)
 #define   IRQ_EN_MASK \
 	(IRQ_CRC_ERR | IRQ_TIMEOUTS | IRQ_END_OF_CHAIN)
 
@@ -140,6 +146,16 @@ struct meson_mmc_data {
 	unsigned int always_on;
 	unsigned int adjust;
 	unsigned int irq_sdio_sleep;
+	/*
+	 * HS400: source rate for clkin0 and the line/strobe timing, as left
+	 * by the Amlogic driver after its HS400 tuning on SC2.
+	 */
+	bool hs400;
+	unsigned long hs400_src_rate;
+	u32 hs400_tx_delay;
+	u32 hs400_delay1;
+	u32 hs400_delay2;
+	u32 hs400_ds_shift;
 };
 
 struct sd_emmc_desc {
@@ -158,6 +174,9 @@ struct meson_host {
 	void __iomem *regs;
 	struct clk *mux_clk;
 	struct clk *mmc_clk;
+	struct clk *clkin0;
+	unsigned long clkin0_rate;
+	bool hs400_regs;
 	unsigned long req_rate;
 	bool ddr;
 
@@ -464,6 +483,10 @@ static int meson_mmc_clk_init(struct meson_host *host)
 					     "Missing clock %s\n", name);
 
 		mux_parent_names[i] = __clk_get_name(clk);
+		if (i == 0) {
+			host->clkin0 = clk;
+			host->clkin0_rate = clk_get_rate(clk);
+		}
 	}
 
 	/* create the mux */
@@ -582,6 +605,7 @@ static int meson_mmc_prepare_ios_clock(struct meson_host *host,
 	switch (ios->timing) {
 	case MMC_TIMING_MMC_DDR52:
 	case MMC_TIMING_UHS_DDR50:
+	case MMC_TIMING_MMC_HS400:
 		ddr = true;
 		break;
 
@@ -601,9 +625,97 @@ static void meson_mmc_check_resampling(struct meson_host *host,
 	case MMC_TIMING_MMC_HS:
 	case MMC_TIMING_SD_HS:
 	case MMC_TIMING_MMC_DDR52:
+	case MMC_TIMING_MMC_HS400:
 		meson_mmc_disable_resampling(host);
 		break;
 	}
+}
+
+/*
+ * HS400 runs the controller at 400 MHz (DDR) from clkin0, which the clock
+ * controller can feed at 800 MHz. Outside HS400, clkin0 goes back to its
+ * boot rate, needed for the slow card identification clock.
+ */
+static void meson_mmc_hs400_src(struct meson_host *host, bool on)
+{
+	unsigned long rate = on ? host->data->hs400_src_rate : host->clkin0_rate;
+	int ret;
+
+	if (!host->clkin0 || clk_get_rate(host->clkin0) == rate)
+		return;
+
+	ret = clk_set_rate(host->clkin0, rate);
+	if (ret)
+		dev_warn(host->dev, "Unable to set clkin0 to %lu: %d\n", rate, ret);
+
+	/* Have the module clock recomputed from the new source rate */
+	host->req_rate = 0;
+}
+
+static void meson_mmc_hs400_regs(struct meson_host *host, bool on)
+{
+	const struct meson_mmc_data *data = host->data;
+	u32 clk, irq_en;
+
+	if (on == host->hs400_regs)
+		return;
+
+	clk = readl(host->regs + SD_EMMC_CLOCK);
+	clk &= ~(CLK_CORE_PHASE_MASK | CLK_V3_TX_DELAY_MASK);
+	irq_en = readl(host->regs + SD_EMMC_IRQ_EN);
+
+	if (on) {
+		clk |= FIELD_PREP(CLK_CORE_PHASE_MASK, CLK_PHASE_0);
+		clk |= FIELD_PREP(CLK_V3_TX_DELAY_MASK, data->hs400_tx_delay);
+		writel(clk, host->regs + SD_EMMC_CLOCK);
+		writel(0, host->regs + data->adjust);
+		writel(data->hs400_delay1, host->regs + SD_EMMC_DELAY1);
+		writel(data->hs400_delay2, host->regs + SD_EMMC_DELAY2);
+		writel(INTF3_SD_INTF3 |
+		       FIELD_PREP(INTF3_DS_SHT_M_MASK, data->hs400_ds_shift),
+		       host->regs + SD_EMMC_INTF3);
+		writel(irq_en | IRQ_CFG_CMD_SETUP, host->regs + SD_EMMC_IRQ_EN);
+	} else {
+		writel(irq_en & ~IRQ_CFG_CMD_SETUP, host->regs + SD_EMMC_IRQ_EN);
+		writel(0, host->regs + SD_EMMC_INTF3);
+		writel(0, host->regs + SD_EMMC_DELAY1);
+		writel(0, host->regs + SD_EMMC_DELAY2);
+		clk |= FIELD_PREP(CLK_CORE_PHASE_MASK, CLK_PHASE_180);
+		writel(clk, host->regs + SD_EMMC_CLOCK);
+	}
+
+	host->hs400_regs = on;
+}
+
+/*
+ * Check the HS400 command and data paths right after the switch. On any
+ * error, stop offering HS400: the core fails this card init, and its next
+ * attempt brings the card up in HS200.
+ */
+static int meson_mmc_hs400_check(struct mmc_host *mmc, struct mmc_card *card)
+{
+	struct meson_host *host = mmc_priv(mmc);
+	u8 *ext_csd;
+	u32 status;
+	int i, err = 0;
+
+	for (i = 0; i < 10 && !err; i++)
+		err = mmc_send_status(card, &status);
+
+	for (i = 0; i < 4 && !err; i++) {
+		err = mmc_get_ext_csd(card, &ext_csd);
+		if (!err)
+			kfree(ext_csd);
+	}
+
+	if (err) {
+		dev_warn(host->dev, "HS400 check failed (%d), using HS200\n", err);
+		mmc->caps2 &= ~(MMC_CAP2_HS400 | MMC_CAP2_HS400_ES);
+		return err;
+	}
+
+	dev_info(host->dev, "HS400 at %u Hz\n", mmc->actual_clock);
+	return 0;
 }
 
 static void meson_mmc_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
@@ -656,10 +768,21 @@ static void meson_mmc_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 	val |= FIELD_PREP(CFG_BUS_WIDTH_MASK, bus_width);
 	writel(val, host->regs + SD_EMMC_CFG);
 
+	if (host->data->hs400) {
+		bool hs400 = ios->timing == MMC_TIMING_MMC_HS400;
+
+		if (!hs400)
+			meson_mmc_hs400_regs(host, false);
+		meson_mmc_hs400_src(host, hs400);
+	}
+
 	meson_mmc_check_resampling(host, ios);
 	err = meson_mmc_prepare_ios_clock(host, ios);
 	if (err)
 		dev_err(host->dev, "Failed to set clock: %d\n,", err);
+
+	if (host->data->hs400 && ios->timing == MMC_TIMING_MMC_HS400)
+		meson_mmc_hs400_regs(host, true);
 
 	dev_dbg(host->dev, "SD_EMMC_CFG:  0x%08x\n", val);
 }
@@ -1144,6 +1267,7 @@ static const struct mmc_host_ops meson_mmc_ops = {
 	.pre_req	= meson_mmc_pre_req,
 	.post_req	= meson_mmc_post_req,
 	.execute_tuning = meson_mmc_resampling_tuning,
+	.execute_hs400_tuning = meson_mmc_hs400_check,
 	.card_busy	= meson_mmc_card_busy,
 	.start_signal_voltage_switch = meson_mmc_voltage_switch,
 	.enable_sdio_irq = meson_mmc_enable_sdio_irq,
@@ -1260,11 +1384,11 @@ static int meson_mmc_probe(struct platform_device *pdev)
 	mmc->max_seg_size = mmc->max_req_size;
 
 	/*
-	 * At the moment, we don't know how to reliably enable HS400.
-	 * From the different datasheets, it is not even clear if this mode
-	 * is officially supported by any of the SoCs
+	 * HS400 is only known to work on SC2, with the timing found by the
+	 * Amlogic driver. Keep it off everywhere else.
 	 */
-	mmc->caps2 &= ~MMC_CAP2_HS400;
+	if (!host->data->hs400)
+		mmc->caps2 &= ~MMC_CAP2_HS400;
 
 	if (host->dram_access_quirk) {
 		/*
@@ -1340,7 +1464,22 @@ static const struct meson_mmc_data meson_axg_data = {
 	.irq_sdio_sleep	= CLK_V3_IRQ_SDIO_SLEEP,
 };
 
+static const struct meson_mmc_data meson_sc2_data = {
+	.tx_delay_mask	= CLK_V3_TX_DELAY_MASK,
+	.rx_delay_mask	= CLK_V3_RX_DELAY_MASK,
+	.always_on	= CLK_V3_ALWAYS_ON,
+	.adjust		= SD_EMMC_V3_ADJUST,
+	.irq_sdio_sleep	= CLK_V3_IRQ_SDIO_SLEEP,
+	.hs400		= true,
+	.hs400_src_rate	= 800000000,
+	.hs400_tx_delay	= 0x16,
+	.hs400_delay1	= 0x0c30c30c,	/* D0-D4: 12 cells */
+	.hs400_delay2	= 0x2e00c30c,	/* D5-D7: 12 cells, CMD: 46 */
+	.hs400_ds_shift	= 17,
+};
+
 static const struct of_device_id meson_mmc_of_match[] = {
+	{ .compatible = "amlogic,sc2-mmc",		.data = &meson_sc2_data },
 	{ .compatible = "amlogic,meson-gx-mmc",		.data = &meson_gx_data },
 	{ .compatible = "amlogic,meson-gxbb-mmc", 	.data = &meson_gx_data },
 	{ .compatible = "amlogic,meson-gxl-mmc",	.data = &meson_gx_data },
