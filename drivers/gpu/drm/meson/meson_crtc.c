@@ -87,6 +87,7 @@ static void meson_g12a_crtc_atomic_enable(struct drm_crtc *crtc,
 	struct meson_crtc *meson_crtc = to_meson_crtc(crtc);
 	struct drm_crtc_state *crtc_state = crtc->state;
 	struct meson_drm *priv = meson_crtc->priv;
+	unsigned int vblank, hold;
 
 	DRM_DEBUG_DRIVER("\n");
 
@@ -94,6 +95,22 @@ static void meson_g12a_crtc_atomic_enable(struct drm_crtc *crtc,
 		DRM_ERROR("Invalid crtc_state\n");
 		return;
 	}
+
+	/*
+	 * The OSD FIFOs wait this many lines before fetching the next frame.
+	 * The default of 31 needs more vertical blanking than reduced-blanking
+	 * timings have (1080p144 has 31 lines): the fetch then starts late and
+	 * the sink sees lines shifted sideways. Keep 31 when the blanking has
+	 * at least 8 lines to spare, otherwise wait for half of the blanking.
+	 */
+	vblank = crtc_state->mode.vtotal - crtc_state->mode.vdisplay;
+	hold = vblank >= 31 + 8 ? 31 : max(vblank / 2, 4U);
+	writel_bits_relaxed(VIU_OSD_HOLD_FIFO_LINES(0x1f),
+			    VIU_OSD_HOLD_FIFO_LINES(hold),
+			    priv->io_base + _REG(VIU_OSD1_FIFO_CTRL_STAT));
+	writel_bits_relaxed(VIU_OSD_HOLD_FIFO_LINES(0x1f),
+			    VIU_OSD_HOLD_FIFO_LINES(hold),
+			    priv->io_base + _REG(VIU_OSD2_FIFO_CTRL_STAT));
 
 	/* VD1 Preblend vertical start/end */
 	writel(FIELD_PREP(GENMASK(11, 0), 2303),
