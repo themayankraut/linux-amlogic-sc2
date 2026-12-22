@@ -7,7 +7,6 @@
 
 #include <linux/clk.h>
 #include <linux/export.h>
-#include <linux/math.h>
 
 #include <drm/drm_print.h>
 
@@ -726,23 +725,27 @@ meson_vclk_dmt_supported_freq(struct meson_drm *priv, unsigned long long freq)
 	unsigned int od, m, frac;
 
 	/*
-	 * SC2 sets the video clocks through the clock framework: accept the
-	 * timing when its TMDS rate stays within HDMI 1.4 (340 MHz, no
-	 * scrambling) and the PLL can make it within 0.05%.
+	 * SC2 sets the video clocks through the clock framework. Do not ask
+	 * the framework here: while a mode is shown its rates are locked and
+	 * it would only report the current rate. The HDMI PLL DCO covers
+	 * 3.0 - 5.952 GHz in fine fractional steps and is followed by two
+	 * power-of-two dividers (/1 to /8 each), so a TMDS rate up to the
+	 * HDMI 1.4 limit (340 MHz, no scrambling) works when one of those
+	 * divisions puts the DCO in range.
 	 */
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
 		unsigned long long phy = freq * 10;
-		long rounded;
+		unsigned int shift;
 
 		if (phy > 3400000000ULL)
 			return MODE_CLOCK_HIGH;
 
-		rounded = clk_round_rate(priv->tmds_clk, phy);
-		if (rounded <= 0 ||
-		    abs_diff((unsigned long long)rounded, phy) > div_u64(phy, 2000))
-			return MODE_CLOCK_RANGE;
+		for (shift = 0; shift <= 6; shift++)
+			if ((phy << shift) >= 3000000000ULL &&
+			    (phy << shift) <= 5952000000ULL)
+				return MODE_OK;
 
-		return MODE_OK;
+		return MODE_CLOCK_LOW;
 	}
 
 	/* In DMT mode, path after PLL is always /10 */
