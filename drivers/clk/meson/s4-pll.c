@@ -38,6 +38,12 @@
 #define ANACTRL_HIFIPLL_CTRL4                      0x110
 #define ANACTRL_HIFIPLL_CTRL5                      0x114
 #define ANACTRL_HIFIPLL_CTRL6                      0x118
+#define ANACTRL_PCIEPLL_CTRL0                      0x140
+#define ANACTRL_PCIEPLL_CTRL1                      0x144
+#define ANACTRL_PCIEPLL_CTRL2                      0x148
+#define ANACTRL_PCIEPLL_CTRL3                      0x14c
+#define ANACTRL_PCIEPLL_CTRL4                      0x150
+#define ANACTRL_PCIEPLL_CTRL5                      0x154
 #define ANACTRL_MPLL_CTRL0                         0x180
 #define ANACTRL_MPLL_CTRL1                         0x184
 #define ANACTRL_MPLL_CTRL2                         0x188
@@ -984,6 +990,128 @@ static struct clk_regmap s4_mpll3 = {
 };
 
 /* Array of all clocks provided by this provider */
+/*
+ * SC2 only: the PCIe PLL gives the 100 MHz reference of the USB3/PCIe combo
+ * PHY. Like on G12A it needs a strict enable sequence; these are the values
+ * the Amlogic 5.4 kernel uses on SC2 (DCO 4.8 GHz, /2, /12, /2).
+ */
+static const struct reg_sequence sc2_pcie_pll_init_regs[] = {
+	{ .reg = ANACTRL_PCIEPLL_CTRL0,	.def = 0x200c04c8 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL0,	.def = 0x300c04c8 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL1,	.def = 0x30000000 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL2,	.def = 0x00001100 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL3,	.def = 0x10058e00 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL4,	.def = 0x000100c0 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL5,	.def = 0x68000040 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL5,	.def = 0x68000060, .delay_us = 20 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL4,	.def = 0x008100c0, .delay_us = 10 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL0,	.def = 0x340c04c8 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL0,	.def = 0x140c04c8, .delay_us = 10 },
+	{ .reg = ANACTRL_PCIEPLL_CTRL2,	.def = 0x00001000 },
+};
+
+/* Keep a single entry table for recalc/round_rate() ops */
+static const struct pll_params_table sc2_pcie_pll_table[] = {
+	PLL_PARAMS(200, 1),
+	{0, 0},
+};
+
+static struct clk_regmap sc2_pcie_pll_dco = {
+	.data = &(struct meson_clk_pll_data){
+		.en = {
+			.reg_off = ANACTRL_PCIEPLL_CTRL0,
+			.shift   = 28,
+			.width   = 1,
+		},
+		.m = {
+			.reg_off = ANACTRL_PCIEPLL_CTRL0,
+			.shift   = 0,
+			.width   = 8,
+		},
+		.n = {
+			.reg_off = ANACTRL_PCIEPLL_CTRL0,
+			.shift   = 10,
+			.width   = 5,
+		},
+		.frac = {
+			.reg_off = ANACTRL_PCIEPLL_CTRL1,
+			.shift   = 0,
+			.width   = 12,
+		},
+		.l = {
+			.reg_off = ANACTRL_PCIEPLL_CTRL0,
+			.shift   = 31,
+			.width   = 1,
+		},
+		.rst = {
+			.reg_off = ANACTRL_PCIEPLL_CTRL0,
+			.shift   = 29,
+			.width   = 1,
+		},
+		.table = sc2_pcie_pll_table,
+		.init_regs = sc2_pcie_pll_init_regs,
+		.init_count = ARRAY_SIZE(sc2_pcie_pll_init_regs),
+	},
+	.hw.init = &(struct clk_init_data){
+		.name = "pcie_pll_dco",
+		.ops = &meson_clk_pcie_pll_ops,
+		.parent_data = &(const struct clk_parent_data) {
+			.fw_name = "xtal",
+		},
+		.num_parents = 1,
+		/* Only programmed on enable: the rate read at registration is 0 */
+		.flags = CLK_GET_RATE_NOCACHE,
+	},
+};
+
+static struct clk_fixed_factor sc2_pcie_pll_dco_div2 = {
+	.mult = 1,
+	.div = 2,
+	.hw.init = &(struct clk_init_data){
+		.name = "pcie_pll_dco_div2",
+		.ops = &clk_fixed_factor_ops,
+		.parent_hws = (const struct clk_hw *[]) {
+			&sc2_pcie_pll_dco.hw
+		},
+		.num_parents = 1,
+		.flags = CLK_SET_RATE_PARENT,
+	},
+};
+
+static struct clk_regmap sc2_pcie_pll_od = {
+	.data = &(struct clk_regmap_div_data){
+		.offset = ANACTRL_PCIEPLL_CTRL0,
+		.shift = 16,
+		.width = 5,
+		.flags = CLK_DIVIDER_ROUND_CLOSEST |
+			 CLK_DIVIDER_ONE_BASED |
+			 CLK_DIVIDER_ALLOW_ZERO,
+	},
+	.hw.init = &(struct clk_init_data){
+		.name = "pcie_pll_od",
+		.ops = &clk_regmap_divider_ops,
+		.parent_hws = (const struct clk_hw *[]) {
+			&sc2_pcie_pll_dco_div2.hw
+		},
+		.num_parents = 1,
+		.flags = CLK_SET_RATE_PARENT,
+	},
+};
+
+static struct clk_fixed_factor sc2_pcie_pll = {
+	.mult = 1,
+	.div = 2,
+	.hw.init = &(struct clk_init_data){
+		.name = "pcie_pll",
+		.ops = &clk_fixed_factor_ops,
+		.parent_hws = (const struct clk_hw *[]) {
+			&sc2_pcie_pll_od.hw
+		},
+		.num_parents = 1,
+		.flags = CLK_SET_RATE_PARENT,
+	},
+};
+
 static struct clk_hw *s4_pll_hw_clks[] = {
 	[CLKID_FIXED_PLL_DCO]		= &s4_fixed_pll_dco.hw,
 	[CLKID_FIXED_PLL]		= &s4_fixed_pll.hw,
@@ -1035,6 +1163,18 @@ static const struct meson_clkc_data s4_pll_clkc_data = {
 	.init_count = ARRAY_SIZE(s4_pll_init_regs),
 };
 
+/* SC2: the S4 clocks plus the PCIe PLL */
+static struct clk_hw *sc2_pll_hw_clks[CLKID_PCIE_PLL + 1];
+
+static struct meson_clkc_data sc2_pll_clkc_data = {
+	.hw_clks = {
+		.hws = sc2_pll_hw_clks,
+		.num = ARRAY_SIZE(sc2_pll_hw_clks),
+	},
+	.init_regs = s4_pll_init_regs,
+	.init_count = ARRAY_SIZE(s4_pll_init_regs),
+};
+
 static const struct of_device_id s4_pll_clkc_match_table[] = {
 	{
 		.compatible = "amlogic,s4-pll-clkc",
@@ -1042,7 +1182,7 @@ static const struct of_device_id s4_pll_clkc_match_table[] = {
 	},
 	{
 		.compatible = "amlogic,sc2-pll-clkc",
-		.data = &s4_pll_clkc_data,
+		.data = &sc2_pll_clkc_data,
 	},
 	{}
 };
@@ -1050,6 +1190,15 @@ MODULE_DEVICE_TABLE(of, s4_pll_clkc_match_table);
 
 static int s4_pll_clkc_probe(struct platform_device *pdev)
 {
+	if (of_device_get_match_data(&pdev->dev) == &sc2_pll_clkc_data &&
+	    !sc2_pll_hw_clks[CLKID_PCIE_PLL]) {
+		memcpy(sc2_pll_hw_clks, s4_pll_hw_clks, sizeof(s4_pll_hw_clks));
+		sc2_pll_hw_clks[CLKID_PCIE_PLL_DCO] = &sc2_pcie_pll_dco.hw;
+		sc2_pll_hw_clks[CLKID_PCIE_PLL_DCO_DIV2] = &sc2_pcie_pll_dco_div2.hw;
+		sc2_pll_hw_clks[CLKID_PCIE_PLL_OD] = &sc2_pcie_pll_od.hw;
+		sc2_pll_hw_clks[CLKID_PCIE_PLL] = &sc2_pcie_pll.hw;
+	}
+
 #if IS_REACHABLE(CONFIG_MESON_SM)
 	struct device_node *np;
 
