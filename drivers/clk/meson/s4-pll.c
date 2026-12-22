@@ -6,7 +6,11 @@
  * Author: Yu Tu <yu.tu@amlogic.com>
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk-provider.h>
+#include <linux/delay.h>
+#include <linux/firmware/meson/meson_sm.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 
@@ -124,10 +128,119 @@ static struct clk_regmap s4_fixed_pll = {
 
 /*
  * The system PLL feeds the CPU clock. Its registers can only be written by the
- * secure firmware, which sets it up at boot: describe it read-only.
+ * secure firmware. Without a secure monitor it stays as the firmware set it up.
  */
-static struct clk_regmap s4_sys_pll_dco = {
-	.data = &(struct meson_clk_pll_data){
+/*
+ * On SC2 the secure firmware reprograms the system PLL on request, in two
+ * steps: set up the PLL for a requested output rate, then let it lock. The
+ * firmware picks M, N and the output divider itself. For the output rates
+ * used here, 1500 MHz to 2004 MHz, it uses N = 1 and divides the DCO by 2,
+ * so the DCO runs at twice the output rate with the multipliers below.
+ * They are the ones Amlogic's 5.4 kernel uses for SC2.
+ */
+#define SC2_SYS_PLL_STEP0	0
+#define SC2_SYS_PLL_STEP1	1
+
+static const u8 sc2_sys_pll_dco_mults[] = {
+	125, 126, 134, 142, 150, 158, 159, 160, 167,
+};
+
+struct sc2_sys_pll_dco {
+	struct clk_regmap clkr;
+	struct meson_sm_firmware *fw;
+};
+
+static struct sc2_sys_pll_dco *to_sc2_sys_pll_dco(struct clk_hw *hw)
+{
+	return container_of(to_clk_regmap(hw), struct sc2_sys_pll_dco, clkr);
+}
+
+static unsigned long sc2_sys_pll_dco_recalc_rate(struct clk_hw *hw,
+						 unsigned long parent_rate)
+{
+	return meson_clk_pll_ro_ops.recalc_rate(hw, parent_rate);
+}
+
+static int sc2_sys_pll_dco_is_enabled(struct clk_hw *hw)
+{
+	return meson_clk_pll_ro_ops.is_enabled(hw);
+}
+
+static int sc2_sys_pll_dco_determine_rate(struct clk_hw *hw,
+					  struct clk_rate_request *req)
+{
+	struct sc2_sys_pll_dco *pll = to_sc2_sys_pll_dco(hw);
+	unsigned long rate, best = 0;
+	int i;
+
+	if (!pll->fw) {
+		req->rate = clk_hw_get_rate(hw);
+		return 0;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(sc2_sys_pll_dco_mults); i++) {
+		rate = req->best_parent_rate * sc2_sys_pll_dco_mults[i];
+		if (rate <= req->rate && rate > best)
+			best = rate;
+	}
+
+	req->rate = best ?: req->best_parent_rate * sc2_sys_pll_dco_mults[0];
+
+	return 0;
+}
+
+static int sc2_sys_pll_dco_set_rate(struct clk_hw *hw, unsigned long rate,
+				    unsigned long parent_rate)
+{
+#if IS_REACHABLE(CONFIG_MESON_SM)
+	struct sc2_sys_pll_dco *pll = to_sc2_sys_pll_dco(hw);
+	struct meson_clk_pll_data *data = pll->clkr.data;
+	unsigned int val;
+	int ret;
+
+	if (!pll->fw || !parent_rate || rate / 2 > U32_MAX)
+		return -EINVAL;
+
+	/* The firmware takes the rate of the PLL output, after the /2 */
+	ret = meson_sm_call(pll->fw, SM_PLL_CLK, NULL, SC2_SYS_PLL_STEP0,
+			    rate / 2, 0, 0, 0);
+	if (ret)
+		return ret;
+
+	udelay(10);
+
+	ret = meson_sm_call(pll->fw, SM_PLL_CLK, NULL, SC2_SYS_PLL_STEP1,
+			    0, 0, 0, 0);
+	if (ret)
+		return ret;
+
+	ret = regmap_read_poll_timeout(pll->clkr.map, data->l.reg_off, val,
+				       val & BIT(data->l.shift), 10, 1000);
+	if (ret)
+		return ret;
+
+	/* Check that the firmware set up the PLL as expected */
+	if (meson_parm_read(pll->clkr.map, &data->m) != rate / parent_rate ||
+	    meson_parm_read(pll->clkr.map, &data->n) != 1 ||
+	    FIELD_GET(GENMASK(18, 16), val) != 1)
+		return -EIO;
+
+	return 0;
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+
+static const struct clk_ops sc2_sys_pll_dco_ops = {
+	.init		= clk_regmap_init,
+	.recalc_rate	= sc2_sys_pll_dco_recalc_rate,
+	.is_enabled	= sc2_sys_pll_dco_is_enabled,
+	.determine_rate	= sc2_sys_pll_dco_determine_rate,
+	.set_rate	= sc2_sys_pll_dco_set_rate,
+};
+
+static struct sc2_sys_pll_dco s4_sys_pll_dco = {
+	.clkr.data = &(struct meson_clk_pll_data){
 		.en = {
 			.reg_off = ANACTRL_SYSPLL_CTRL0,
 			.shift   = 28,
@@ -154,13 +267,15 @@ static struct clk_regmap s4_sys_pll_dco = {
 			.width   = 1,
 		},
 	},
-	.hw.init = &(struct clk_init_data){
+	.clkr.hw.init = &(struct clk_init_data){
 		.name = "sys_pll_dco",
-		.ops = &meson_clk_pll_ro_ops,
+		.ops = &sc2_sys_pll_dco_ops,
 		.parent_data = (const struct clk_parent_data []) {
 			{ .fw_name = "xtal", }
 		},
 		.num_parents = 1,
+		/* The CPU runs from it */
+		.flags = CLK_IS_CRITICAL,
 	},
 };
 
@@ -175,9 +290,10 @@ static struct clk_regmap s4_sys_pll = {
 		.name = "sys_pll",
 		.ops = &clk_regmap_divider_ro_ops,
 		.parent_hws = (const struct clk_hw *[]) {
-			&s4_sys_pll_dco.hw
+			&s4_sys_pll_dco.clkr.hw
 		},
 		.num_parents = 1,
+		.flags = CLK_SET_RATE_PARENT,
 	},
 };
 
@@ -898,7 +1014,7 @@ static struct clk_hw *s4_pll_hw_clks[] = {
 	[CLKID_MPLL3_DIV]		= &s4_mpll3_div.hw,
 	[CLKID_MPLL3]			= &s4_mpll3.hw,
 	[CLKID_HDMI_PLL_OD2]		= &s4_hdmi_pll_od2.hw,
-	[CLKID_SYS_PLL_DCO]		= &s4_sys_pll_dco.hw,
+	[CLKID_SYS_PLL_DCO]		= &s4_sys_pll_dco.clkr.hw,
 	[CLKID_SYS_PLL]			= &s4_sys_pll.hw,
 };
 
@@ -928,8 +1044,25 @@ static const struct of_device_id s4_pll_clkc_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, s4_pll_clkc_match_table);
 
+static int s4_pll_clkc_probe(struct platform_device *pdev)
+{
+#if IS_REACHABLE(CONFIG_MESON_SM)
+	struct device_node *np;
+
+	np = of_parse_phandle(pdev->dev.of_node, "amlogic,secure-monitor", 0);
+	if (np) {
+		s4_sys_pll_dco.fw = meson_sm_get(np);
+		of_node_put(np);
+		if (!s4_sys_pll_dco.fw)
+			return -EPROBE_DEFER;
+	}
+#endif
+
+	return meson_clkc_mmio_probe(pdev);
+}
+
 static struct platform_driver s4_pll_clkc_driver = {
-	.probe		= meson_clkc_mmio_probe,
+	.probe		= s4_pll_clkc_probe,
 	.driver		= {
 		.name	= "s4-pll-clkc",
 		.of_match_table = s4_pll_clkc_match_table,

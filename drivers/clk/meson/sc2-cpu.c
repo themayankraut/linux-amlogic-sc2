@@ -343,6 +343,32 @@ static struct sc2_cpu_clk_dyn_nb_data sc2_cpu_clk_dyn0_nb_data = {
 	.nb.notifier_call = sc2_cpu_clk_dyn_notifier_cb,
 };
 
+/*
+ * The system PLL can be reprogrammed while the CPU runs from it: move the CPU
+ * to the dynamic path for the change and back afterwards, as on G12A.
+ */
+static int sc2_cpu_clk_sys_pll_notifier_cb(struct notifier_block *nb,
+					   unsigned long event, void *data)
+{
+	switch (event) {
+	case PRE_RATE_CHANGE:
+		clk_hw_set_parent(&sc2_cpu_clk.hw, &sc2_cpu_clk_dyn.hw);
+		udelay(100);
+		return NOTIFY_OK;
+	case POST_RATE_CHANGE:
+		clk_hw_set_parent(&sc2_cpu_clk.hw,
+				  clk_hw_get_parent_by_index(&sc2_cpu_clk.hw, 1));
+		udelay(100);
+		return NOTIFY_OK;
+	default:
+		return NOTIFY_DONE;
+	}
+}
+
+static struct notifier_block sc2_cpu_clk_sys_pll_nb = {
+	.notifier_call = sc2_cpu_clk_sys_pll_notifier_cb,
+};
+
 static int sc2_cpu_clkc_register_notifier(struct device *dev,
 					  struct clk_hw *hw,
 					  struct notifier_block *nb)
@@ -361,6 +387,7 @@ static int sc2_cpu_clkc_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct meson_sm_firmware *fw;
 	struct device_node *sm_np;
+	struct clk *sys_pll;
 	struct regmap *map;
 	unsigned int ctrl;
 	int ret, i;
@@ -414,6 +441,14 @@ static int sc2_cpu_clkc_probe(struct platform_device *pdev)
 						     &sc2_cpu_clk_mux_nb);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register the notifiers\n");
+
+	sys_pll = devm_clk_get(dev, "sys_pll");
+	if (IS_ERR(sys_pll))
+		return dev_err_probe(dev, PTR_ERR(sys_pll), "no system PLL\n");
+
+	ret = devm_clk_notifier_register(dev, sys_pll, &sc2_cpu_clk_sys_pll_nb);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register the PLL notifier\n");
 
 	return devm_of_clk_add_hw_provider(dev, meson_clk_hw_get, &sc2_cpu_clks);
 }

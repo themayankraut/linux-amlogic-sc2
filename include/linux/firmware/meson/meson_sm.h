@@ -18,6 +18,7 @@ enum {
 	SM_HDMI_TX_READ,
 	SM_HDMI_TX_WRITE,
 	SM_CPU_CLK,
+	SM_PLL_CLK,
 };
 
 struct meson_sm_firmware;
