@@ -78,6 +78,7 @@ properties:
       - const: hhi
 
   clocks:
+    minItems: 6
     items:
       - description: VPU clock
       - description: VPU APB bus clock
@@ -85,8 +86,10 @@ properties:
       - description: progressive encoder (ENCP) clock
       - description: HDMI transmitter pixel clock
       - description: HDMI PHY (TMDS) clock
+      - description: video PLL /5 pre-divider in front of the video clock
 
   clock-names:
+    minItems: 6
     items:
       - const: vpu
       - const: vapb
@@ -94,6 +97,7 @@ properties:
       - const: venc
       - const: hdmi_tx
       - const: tmds
+      - const: vid_pll_div
 
   interrupts:
     maxItems: 1
