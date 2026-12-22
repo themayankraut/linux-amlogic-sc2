@@ -837,6 +837,9 @@ static struct meson_hdmi_venc_vic_mode {
 	{ 34, &meson_hdmi_encp_mode_1080p30 },
 	{ 31, &meson_hdmi_encp_mode_1080p50 },
 	{ 16, &meson_hdmi_encp_mode_1080p60 },
+	/* 1080p120 and 1080p100: the 1080p60/50 timings at a 297 MHz pixel clock */
+	{ 63, &meson_hdmi_encp_mode_1080p60 },
+	{ 64, &meson_hdmi_encp_mode_1080p50 },
 	{ 93, &meson_hdmi_encp_mode_2160p24 },
 	{ 94, &meson_hdmi_encp_mode_2160p25 },
 	{ 95, &meson_hdmi_encp_mode_2160p30 },
