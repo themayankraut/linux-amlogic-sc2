@@ -7,6 +7,7 @@
 
 #include <linux/clk.h>
 #include <linux/export.h>
+#include <linux/math.h>
 
 #include <drm/drm_print.h>
 
@@ -724,9 +725,25 @@ meson_vclk_dmt_supported_freq(struct meson_drm *priv, unsigned long long freq)
 {
 	unsigned int od, m, frac;
 
-	/* Only the CEA clock plans are known to work through the clock framework */
-	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
-		return MODE_CLOCK_RANGE;
+	/*
+	 * SC2 sets the video clocks through the clock framework: accept the
+	 * timing when its TMDS rate stays within HDMI 1.4 (340 MHz, no
+	 * scrambling) and the PLL can make it within 0.05%.
+	 */
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
+		unsigned long long phy = freq * 10;
+		long rounded;
+
+		if (phy > 3400000000ULL)
+			return MODE_CLOCK_HIGH;
+
+		rounded = clk_round_rate(priv->tmds_clk, phy);
+		if (rounded <= 0 ||
+		    abs_diff((unsigned long long)rounded, phy) > div_u64(phy, 2000))
+			return MODE_CLOCK_RANGE;
+
+		return MODE_OK;
+	}
 
 	/* In DMT mode, path after PLL is always /10 */
 	freq *= 10;
@@ -1063,7 +1080,7 @@ static void meson_vclk_setup_ccf(struct meson_drm *priv, unsigned int target,
 	struct device *dev = priv->dev;
 	int ret;
 
-	if (target != MESON_VCLK_TARGET_HDMI) {
+	if (target != MESON_VCLK_TARGET_HDMI && target != MESON_VCLK_TARGET_DMT) {
 		dev_err(dev, "Unsupported video clock target %u\n", target);
 		return;
 	}
