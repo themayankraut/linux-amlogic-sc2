@@ -6,6 +6,7 @@
  * Author: Kevin Hilman <khilman@baylibre.com>
  */
 #include <linux/kernel.h>
+#include <linux/log2.h>
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/delay.h>
@@ -1376,7 +1377,12 @@ static int meson_mmc_probe(struct platform_device *pdev)
 		mmc->max_blk_count = SD_EMMC_SRAM_DATA_BUF_LEN /
 				     mmc->max_blk_size;
 	} else {
-		mmc->max_blk_count = CMD_CFG_LENGTH_MASK;
+		/*
+		 * Largest power of two the length field holds: requests of
+		 * 511 blocks leave the following ones misaligned, which costs
+		 * a quarter of the eMMC read throughput.
+		 */
+		mmc->max_blk_count = rounddown_pow_of_two(CMD_CFG_LENGTH_MASK);
 		mmc->max_segs = SD_EMMC_DESC_BUF_LEN /
 				sizeof(struct sd_emmc_desc);
 	}
