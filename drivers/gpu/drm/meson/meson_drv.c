@@ -207,6 +207,12 @@ static int meson_drv_get_vclks(struct meson_drm *priv)
 		return dev_err_probe(dev, PTR_ERR(priv->hdmi_tx_clk),
 				     "Failed to get HDMI TX clock\n");
 
+	/* Optional: the /5 pre-divider in front of the video clock divider */
+	priv->vid_pll_div_clk = devm_clk_get_optional(dev, "vid_pll_div");
+	if (IS_ERR(priv->vid_pll_div_clk))
+		return dev_err_probe(dev, PTR_ERR(priv->vid_pll_div_clk),
+				     "Failed to get the video PLL divider\n");
+
 	priv->tmds_clk = devm_clk_get_enabled(dev, "tmds");
 	if (IS_ERR(priv->tmds_clk))
 		return dev_err_probe(dev, PTR_ERR(priv->tmds_clk),
@@ -463,6 +469,8 @@ static void meson_drv_unbind(struct device *dev)
 	if (priv->vclk_exclusive) {
 		clk_rate_exclusive_put(priv->venc_clk);
 		clk_rate_exclusive_put(priv->tmds_clk);
+		if (priv->vid_pll_div_clk)
+			clk_rate_exclusive_put(priv->vid_pll_div_clk);
 		priv->vclk_exclusive = false;
 	}
 }

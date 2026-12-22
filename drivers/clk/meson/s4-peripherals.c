@@ -679,7 +679,8 @@ static struct clk_regmap s4_vid_pll_sel = {
 			{ .fw_name = "hdmi_pll", }
 		},
 		.num_parents = 2,
-		.flags = CLK_SET_RATE_PARENT,
+		/* The parent is chosen by the board: keep it on rate changes */
+		.flags = CLK_SET_RATE_PARENT | CLK_SET_RATE_NO_REPARENT,
 	},
 };
 

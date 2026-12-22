@@ -1071,6 +1071,8 @@ static void meson_vclk_setup_ccf(struct meson_drm *priv, unsigned int target,
 	if (priv->vclk_exclusive) {
 		clk_rate_exclusive_put(priv->venc_clk);
 		clk_rate_exclusive_put(priv->tmds_clk);
+		if (priv->vid_pll_div_clk)
+			clk_rate_exclusive_put(priv->vid_pll_div_clk);
 		priv->vclk_exclusive = false;
 	}
 
@@ -1081,11 +1083,29 @@ static void meson_vclk_setup_ccf(struct meson_drm *priv, unsigned int target,
 		return;
 	}
 
+	/*
+	 * Like Amlogic, always divide the PLL by 5 in front of the video clock
+	 * divider: feeding it the full PLL rate works at 1.485 GHz but not at
+	 * 2.97 GHz (1080p120).
+	 */
+	if (priv->vid_pll_div_clk) {
+		ret = clk_set_rate_exclusive(priv->vid_pll_div_clk,
+					     DIV_ROUND_CLOSEST_ULL(phy_freq, 5));
+		if (ret) {
+			dev_err(dev, "Failed to set the video PLL divider: %d\n",
+				ret);
+			clk_rate_exclusive_put(priv->tmds_clk);
+			return;
+		}
+	}
+
 	ret = clk_set_rate_exclusive(priv->venc_clk, venc_freq);
 	if (ret) {
 		dev_err(dev, "Failed to set ENCP clock to %lluHz: %d\n",
 			venc_freq, ret);
 		clk_rate_exclusive_put(priv->tmds_clk);
+		if (priv->vid_pll_div_clk)
+			clk_rate_exclusive_put(priv->vid_pll_div_clk);
 		return;
 	}
 	priv->vclk_exclusive = true;

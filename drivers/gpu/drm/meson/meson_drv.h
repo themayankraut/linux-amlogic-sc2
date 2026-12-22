@@ -53,6 +53,7 @@ struct meson_drm {
 	struct clk *venc_clk;
 	struct clk *hdmi_tx_clk;
 	struct clk *tmds_clk;
+	struct clk *vid_pll_div_clk;
 	bool vclk_exclusive;
 
 	struct meson_canvas *canvas;

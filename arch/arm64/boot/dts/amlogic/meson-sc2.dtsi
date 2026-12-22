@@ -920,9 +920,10 @@
 				 <&clkc_periphs CLKID_VPU_INTR>,
 				 <&clkc_periphs CLKID_CTS_ENCP>,
 				 <&clkc_periphs CLKID_HDMI_TX>,
-				 <&clkc_pll CLKID_HDMI_PLL_OD2>;
+				 <&clkc_pll CLKID_HDMI_PLL_OD2>,
+				 <&clkc_periphs CLKID_VID_PLL_DIV>;
 			clock-names = "vpu", "vapb", "vpu_intr", "venc", "hdmi_tx",
-				      "tmds";
+				      "tmds", "vid_pll_div";
 			assigned-clocks = <&clkc_periphs CLKID_VPU_0_SEL>,
 					  <&clkc_periphs CLKID_VPU_0>,
 					  <&clkc_periphs CLKID_VPU>,
@@ -931,7 +932,8 @@
 					  <&clkc_periphs CLKID_VAPB>,
 					  <&clkc_periphs CLKID_VCLK_SEL>,
 					  <&clkc_periphs CLKID_CTS_ENCP_SEL>,
-					  <&clkc_periphs CLKID_HDMI_TX_SEL>;
+					  <&clkc_periphs CLKID_HDMI_TX_SEL>,
+					  <&clkc_periphs CLKID_VID_PLL_SEL>;
 			assigned-clock-parents = <&clkc_pll CLKID_FCLK_DIV3>,
 						 <0>,
 						 <&clkc_periphs CLKID_VPU_0>,
@@ -940,12 +942,14 @@
 						 <&clkc_periphs CLKID_VAPB_0>,
 						 <&clkc_periphs CLKID_VID_PLL>,
 						 <&clkc_periphs CLKID_VCLK_DIV1>,
-						 <&clkc_periphs CLKID_VCLK_DIV1>;
+						 <&clkc_periphs CLKID_VCLK_DIV1>,
+						 <&clkc_periphs CLKID_VID_PLL_DIV>;
 			assigned-clock-rates = <0>,
 					       <666666666>,
 					       <0>,
 					       <0>,
 					       <250000000>,
+					       <0>,
 					       <0>,
 					       <0>,
 					       <0>,
