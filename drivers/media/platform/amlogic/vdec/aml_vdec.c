@@ -575,6 +575,13 @@ static u32 vdec_cap_height_align(struct aml_vdec_ctx *ctx)
 	case CODEC_TYPE_VP9:
 	case CODEC_TYPE_AV1:
 		return 2;
+	case CODEC_TYPE_MJPEG:
+		/*
+		 * The JPEG microcode writes whole 4:2:0 MCU rows, 16 lines,
+		 * into Y, U and V canvases that start where an I420 buffer of
+		 * the format's height has its planes (mjpeg_canvas_setup()).
+		 */
+		return 16;
 	default:
 		return ctx->dev->pvdec_data->dec_fmt->align;
 	}
