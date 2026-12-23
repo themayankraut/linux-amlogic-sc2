@@ -52,6 +52,9 @@ struct meson_encoder_hdmi {
 				      struct drm_atomic_commit *state);
 	struct delayed_work edid_retry_work;
 	unsigned int edid_retries;
+	/* FreeSync refresh range of the sink in Hz, 0 when it has none */
+	unsigned int vrr_min_vfreq;
+	unsigned int vrr_max_vfreq;
 };
 
 /* Video clocks for a mode: see meson_vclk_setup() */
@@ -196,6 +199,36 @@ static void meson_encoder_hdmi_edid_retry_work(struct work_struct *work)
 	drm_kms_helper_hotplug_event(encoder_hdmi->priv->drm);
 }
 
+/*
+ * Variable refresh needs a FreeSync over HDMI sink: HDMI 2.1 VRR is
+ * signalled with EMPs, which this HDMI TX cannot send. Like amdgpu, ignore
+ * ranges of 10 Hz or less.
+ */
+static void meson_encoder_hdmi_update_vrr_capable(struct meson_encoder_hdmi *encoder_hdmi,
+						  struct drm_connector *connector)
+{
+	const struct drm_display_info *info = &connector->display_info;
+	unsigned int min_vfreq = 0, max_vfreq = 0;
+
+	if (connector->status == connector_status_connected && info->is_hdmi &&
+	    info->amd_vsdb.freesync_max_vfreq >
+	    info->amd_vsdb.freesync_min_vfreq + 10) {
+		min_vfreq = info->amd_vsdb.freesync_min_vfreq;
+		max_vfreq = info->amd_vsdb.freesync_max_vfreq;
+	}
+
+	if (max_vfreq != encoder_hdmi->vrr_max_vfreq ||
+	    min_vfreq != encoder_hdmi->vrr_min_vfreq)
+		dev_dbg(encoder_hdmi->priv->dev, "FreeSync range %u-%u Hz\n",
+			min_vfreq, max_vfreq);
+
+	/* Read by commits without the mode_config lock */
+	WRITE_ONCE(encoder_hdmi->vrr_min_vfreq, min_vfreq);
+	WRITE_ONCE(encoder_hdmi->vrr_max_vfreq, max_vfreq);
+
+	drm_connector_set_vrr_capable_property(connector, max_vfreq != 0);
+}
+
 static int meson_encoder_hdmi_fill_modes(struct drm_connector *connector,
 					 u32 max_x, u32 max_y)
 {
@@ -206,6 +239,8 @@ static int meson_encoder_hdmi_fill_modes(struct drm_connector *connector,
 	int count;
 
 	count = drm_helper_probe_single_connector_modes(connector, max_x, max_y);
+
+	meson_encoder_hdmi_update_vrr_capable(encoder_hdmi, connector);
 
 	if (connector->status != connector_status_connected ||
 	    connector->edid_blob_ptr) {
@@ -773,6 +808,10 @@ int meson_encoder_hdmi_probe(struct meson_drm *priv)
 		drm_connector_attach_max_bpc_property(meson_encoder_hdmi->connector,
 						      8, 8);
 	}
+
+	/* Variable refresh has only been tested on SC2 */
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+		drm_connector_attach_vrr_capable_property(meson_encoder_hdmi->connector);
 
 	/* Handle this here until handled by drm_bridge_connector_init() */
 	meson_encoder_hdmi->connector->ycbcr_420_allowed = true;
