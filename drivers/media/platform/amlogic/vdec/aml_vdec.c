@@ -608,20 +608,26 @@ static void vdec_jpeg_colorimetry(enum v4l2_buf_type type,
 static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
 			   struct v4l2_pix_format_mplane *pix_mp)
 {
-	struct aml_video_fmt *dec_fmt;
+	const struct aml_video_fmt *dec_fmt;
 	int i, align;
-	/*
-	 * Judge the OUTPUT side by the format asked for: TRY_FMT gets here
-	 * with the JPEG format while another one is still set.
-	 */
-	bool jpeg = V4L2_TYPE_IS_OUTPUT(type) ?
-		    pix_mp->pixelformat == V4L2_PIX_FMT_JPEG :
-		    aml_vdec_is_jpeg(ctx);
+	bool jpeg;
 
-	if (V4L2_TYPE_IS_OUTPUT(type))
-		dec_fmt = &ctx->dec_fmt[AML_FMT_SRC];
-	else
+	/*
+	 * An OUTPUT format is tried as asked for when the decoder has it, not
+	 * replaced by the one that is set: TRY_FMT must not change the state,
+	 * and a client that probes a format with one v4l2_format, as
+	 * GStreamer does, would otherwise try the set format from the second
+	 * call on.
+	 */
+	if (V4L2_TYPE_IS_OUTPUT(type)) {
+		dec_fmt = aml_vdec_get_video_fmt(ctx->dev, pix_mp->pixelformat);
+		if (!dec_fmt || dec_fmt->type != AML_FMT_DEC)
+			dec_fmt = &ctx->dec_fmt[AML_FMT_SRC];
+		jpeg = dec_fmt->fourcc == V4L2_PIX_FMT_JPEG;
+	} else {
 		dec_fmt = &ctx->dec_fmt[AML_FMT_DST];
+		jpeg = aml_vdec_is_jpeg(ctx);
+	}
 
 	pix_mp->field = V4L2_FIELD_NONE;
 
