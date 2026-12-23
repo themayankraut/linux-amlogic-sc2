@@ -2674,8 +2674,72 @@ static int dw_hdmi_connector_create(struct dw_hdmi *hdmi)
  * - MEDIA_BUS_FMT_YUV8_1X24,
  */
 
-/* Can return a maximum of 11 possible output formats for a mode/connector */
-#define MAX_OUTPUT_SEL_FORMATS	11
+/* Can return a maximum of 15 possible output formats for a mode/connector */
+#define MAX_OUTPUT_SEL_FORMATS	15
+
+/* Highest TMDS character rate of HDMI 2.0, in kHz */
+#define HDMI_2_0_TMDS_CHAR_RATE_MAX_KHZ	600000
+
+/* TMDS character rate in kHz of a mode sent with an output bus format */
+static unsigned long dw_hdmi_bus_fmt_tmds_rate(unsigned int bus_format,
+					       const struct drm_display_mode *mode)
+{
+	unsigned long rate = mode->clock;
+
+	/* YCbCr 4:2:2 always uses a 12-bit container at the pixel rate */
+	if (!hdmi_bus_fmt_is_yuv422(bus_format))
+		rate = rate * hdmi_bus_fmt_color_depth(bus_format) / 8;
+
+	if (hdmi_bus_fmt_is_yuv420(bus_format))
+		rate /= 2;
+
+	return rate;
+}
+
+/* Add an output bus format if the sink and HDMI 2.0 can carry its TMDS rate */
+static void dw_hdmi_add_output_bus_fmt(u32 *output_fmts, unsigned int *num,
+				       unsigned int bus_format,
+				       const struct drm_display_info *info,
+				       const struct drm_display_mode *mode)
+{
+	unsigned long rate = dw_hdmi_bus_fmt_tmds_rate(bus_format, mode);
+
+	if (rate > HDMI_2_0_TMDS_CHAR_RATE_MAX_KHZ)
+		return;
+
+	if (info->max_tmds_clock && rate > info->max_tmds_clock)
+		return;
+
+	output_fmts[(*num)++] = bus_format;
+}
+
+static void dw_hdmi_add_yuv420_output_bus_fmts(u32 *output_fmts,
+					       unsigned int *num, u8 max_bpc,
+					       const struct drm_display_info *info,
+					       const struct drm_display_mode *mode)
+{
+	/* Order bus formats from 16bit to 8bit if supported */
+	if (max_bpc >= 16 && info->bpc == 16 &&
+	    (info->hdmi.y420_dc_modes & DRM_EDID_YCBCR420_DC_48))
+		dw_hdmi_add_output_bus_fmt(output_fmts, num,
+					   MEDIA_BUS_FMT_UYYVYY16_0_5X48,
+					   info, mode);
+
+	if (max_bpc >= 12 && info->bpc >= 12 &&
+	    (info->hdmi.y420_dc_modes & DRM_EDID_YCBCR420_DC_36))
+		dw_hdmi_add_output_bus_fmt(output_fmts, num,
+					   MEDIA_BUS_FMT_UYYVYY12_0_5X36,
+					   info, mode);
+
+	if (max_bpc >= 10 && info->bpc >= 10 &&
+	    (info->hdmi.y420_dc_modes & DRM_EDID_YCBCR420_DC_30))
+		dw_hdmi_add_output_bus_fmt(output_fmts, num,
+					   MEDIA_BUS_FMT_UYYVYY10_0_5X30,
+					   info, mode);
+
+	dw_hdmi_add_output_bus_fmt(output_fmts, num,
+				   MEDIA_BUS_FMT_UYYVYY8_0_5X24, info, mode);
+}
 
 static u32 *dw_hdmi_bridge_atomic_get_output_bus_fmts(struct drm_bridge *bridge,
 					struct drm_bridge_state *bridge_state,
@@ -2689,6 +2753,7 @@ static u32 *dw_hdmi_bridge_atomic_get_output_bus_fmts(struct drm_bridge *bridge,
 	u8 max_bpc = conn_state->max_requested_bpc;
 	bool is_hdmi2_sink = info->hdmi.scdc.supported ||
 			     (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420));
+	bool yuv420_only, yuv420;
 	u32 *output_fmts;
 	unsigned int i = 0;
 
@@ -2708,76 +2773,95 @@ static u32 *dw_hdmi_bridge_atomic_get_output_bus_fmts(struct drm_bridge *bridge,
 		return output_fmts;
 	}
 
+	yuv420_only = conn->ycbcr_420_allowed &&
+		      drm_mode_is_420_only(info, mode);
+	yuv420 = yuv420_only ||
+		 (conn->ycbcr_420_allowed && is_hdmi2_sink &&
+		  drm_mode_is_420_also(info, mode));
+
 	/*
-	 * If the current mode enforces 4:2:0, force the output bus format
-	 * to 4:2:0 and do not add the YUV422/444/RGB formats
+	 * If the current mode enforces 4:2:0, only offer the 4:2:0 formats.
+	 * A mode that also allows 4:2:0 is sent as 4:4:4 or RGB when the
+	 * sink takes that TMDS rate, 4:2:0 halves the chroma resolution.
 	 */
-	if (conn->ycbcr_420_allowed &&
-	    (drm_mode_is_420_only(info, mode) ||
-	     (is_hdmi2_sink && drm_mode_is_420_also(info, mode)))) {
-
-		/* Order bus formats from 16bit to 8bit if supported */
-		if (max_bpc >= 16 && info->bpc == 16 &&
-		    (info->hdmi.y420_dc_modes & DRM_EDID_YCBCR420_DC_48))
-			output_fmts[i++] = MEDIA_BUS_FMT_UYYVYY16_0_5X48;
-
-		if (max_bpc >= 12 && info->bpc >= 12 &&
-		    (info->hdmi.y420_dc_modes & DRM_EDID_YCBCR420_DC_36))
-			output_fmts[i++] = MEDIA_BUS_FMT_UYYVYY12_0_5X36;
-
-		if (max_bpc >= 10 && info->bpc >= 10 &&
-		    (info->hdmi.y420_dc_modes & DRM_EDID_YCBCR420_DC_30))
-			output_fmts[i++] = MEDIA_BUS_FMT_UYYVYY10_0_5X30;
-
-		/* Default 8bit fallback */
-		output_fmts[i++] = MEDIA_BUS_FMT_UYYVYY8_0_5X24;
-
-		if (drm_mode_is_420_only(info, mode)) {
-			*num_output_fmts = i;
-			return output_fmts;
-		}
-	}
+	if (yuv420_only)
+		goto yuv420;
 
 	/*
 	 * Order bus formats from 16bit to 8bit and from YUV422 to RGB
-	 * if supported. In any case the default RGB888 format is added
+	 * if supported. Formats the sink cannot take at this TMDS rate are
+	 * skipped.
 	 */
 
 	/* Default 8bit RGB fallback */
-	output_fmts[i++] = MEDIA_BUS_FMT_RGB888_1X24;
+	dw_hdmi_add_output_bus_fmt(output_fmts, &i, MEDIA_BUS_FMT_RGB888_1X24,
+				   info, mode);
 
 	if (max_bpc >= 16 && info->bpc == 16) {
-		if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444))
-			output_fmts[i++] = MEDIA_BUS_FMT_YUV16_1X48;
+		if ((info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444)) &&
+		    (info->edid_hdmi_ycbcr444_dc_modes & DRM_EDID_HDMI_DC_48))
+			dw_hdmi_add_output_bus_fmt(output_fmts, &i,
+						   MEDIA_BUS_FMT_YUV16_1X48,
+						   info, mode);
 
-		output_fmts[i++] = MEDIA_BUS_FMT_RGB161616_1X48;
+		dw_hdmi_add_output_bus_fmt(output_fmts, &i,
+					   MEDIA_BUS_FMT_RGB161616_1X48,
+					   info, mode);
 	}
 
 	if (max_bpc >= 12 && info->bpc >= 12) {
 		if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422))
-			output_fmts[i++] = MEDIA_BUS_FMT_UYVY12_1X24;
+			dw_hdmi_add_output_bus_fmt(output_fmts, &i,
+						   MEDIA_BUS_FMT_UYVY12_1X24,
+						   info, mode);
 
-		if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444))
-			output_fmts[i++] = MEDIA_BUS_FMT_YUV12_1X36;
+		if ((info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444)) &&
+		    (info->edid_hdmi_ycbcr444_dc_modes & DRM_EDID_HDMI_DC_36))
+			dw_hdmi_add_output_bus_fmt(output_fmts, &i,
+						   MEDIA_BUS_FMT_YUV12_1X36,
+						   info, mode);
 
-		output_fmts[i++] = MEDIA_BUS_FMT_RGB121212_1X36;
+		dw_hdmi_add_output_bus_fmt(output_fmts, &i,
+					   MEDIA_BUS_FMT_RGB121212_1X36,
+					   info, mode);
 	}
 
 	if (max_bpc >= 10 && info->bpc >= 10) {
 		if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422))
-			output_fmts[i++] = MEDIA_BUS_FMT_UYVY10_1X20;
+			dw_hdmi_add_output_bus_fmt(output_fmts, &i,
+						   MEDIA_BUS_FMT_UYVY10_1X20,
+						   info, mode);
 
-		if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444))
-			output_fmts[i++] = MEDIA_BUS_FMT_YUV10_1X30;
+		if ((info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444)) &&
+		    (info->edid_hdmi_ycbcr444_dc_modes & DRM_EDID_HDMI_DC_30))
+			dw_hdmi_add_output_bus_fmt(output_fmts, &i,
+						   MEDIA_BUS_FMT_YUV10_1X30,
+						   info, mode);
 
-		output_fmts[i++] = MEDIA_BUS_FMT_RGB101010_1X30;
+		dw_hdmi_add_output_bus_fmt(output_fmts, &i,
+					   MEDIA_BUS_FMT_RGB101010_1X30,
+					   info, mode);
 	}
 
 	if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422))
-		output_fmts[i++] = MEDIA_BUS_FMT_UYVY8_1X16;
+		dw_hdmi_add_output_bus_fmt(output_fmts, &i,
+					   MEDIA_BUS_FMT_UYVY8_1X16,
+					   info, mode);
 
 	if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444))
-		output_fmts[i++] = MEDIA_BUS_FMT_YUV8_1X24;
+		dw_hdmi_add_output_bus_fmt(output_fmts, &i,
+					   MEDIA_BUS_FMT_YUV8_1X24,
+					   info, mode);
+
+yuv420:
+	if (yuv420)
+		dw_hdmi_add_yuv420_output_bus_fmts(output_fmts, &i, max_bpc,
+						   info, mode);
+
+	/* Nothing fits the sink's TMDS limit: keep the 8bit default */
+	if (!i)
+		output_fmts[i++] = yuv420_only ? MEDIA_BUS_FMT_UYYVYY8_0_5X24 :
+						 MEDIA_BUS_FMT_RGB888_1X24;
 
 	*num_output_fmts = i;
 
