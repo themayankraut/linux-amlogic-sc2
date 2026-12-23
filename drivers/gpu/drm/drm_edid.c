@@ -101,6 +101,7 @@ enum drm_edid_internal_quirk {
 #define MICROSOFT_IEEE_OUI	0xca125c
 #define AMD_IEEE_OUI        0x00001A
 
+#define AMD_VSDB_PAYLOAD_MIN_LEN 8
 #define AMD_VSDB_V3_PAYLOAD_MIN_LEN 15
 #define AMD_VSDB_V3_PAYLOAD_MAX_LEN 20
 
@@ -5231,7 +5232,7 @@ static bool cea_db_is_microsoft_vsdb(const struct cea_db *db)
 static bool cea_db_is_amd_vsdb(const struct cea_db *db)
 {
 	return cea_db_is_vendor(db, AMD_IEEE_OUI) &&
-		cea_db_payload_len(db) >= AMD_VSDB_V3_PAYLOAD_MIN_LEN &&
+		cea_db_payload_len(db) >= AMD_VSDB_PAYLOAD_MIN_LEN &&
 		cea_db_payload_len(db) <= AMD_VSDB_V3_PAYLOAD_MAX_LEN;
 }
 
@@ -6431,6 +6432,36 @@ static void drm_parse_microsoft_vsdb(struct drm_connector *connector,
 		    connector->base.id, connector->name, version, db[5]);
 }
 
+/*
+ * Version 1 and 2 blocks are what FreeSync over HDMI monitors carry. Their
+ * layout is not public; as decoded by edid-decode, the OUI is followed by a
+ * major and minor version, the minimum and the maximum refresh rate in Hz
+ * and flags.
+ */
+static void drm_parse_amd_vsdb_freesync(struct drm_connector *connector,
+					const u8 *data)
+{
+	struct drm_display_info *info = &connector->display_info;
+	u8 min_vfreq = data[5];
+	u8 max_vfreq = data[6];
+
+	if (!min_vfreq || max_vfreq <= min_vfreq) {
+		drm_dbg_kms(connector->dev,
+			    "[CONNECTOR:%d:%s] Invalid AMD VSDB refresh range %u-%u Hz\n",
+			    connector->base.id, connector->name,
+			    min_vfreq, max_vfreq);
+		return;
+	}
+
+	info->amd_vsdb.freesync_min_vfreq = min_vfreq;
+	info->amd_vsdb.freesync_max_vfreq = max_vfreq;
+
+	drm_dbg_kms(connector->dev,
+		    "[CONNECTOR:%d:%s] AMD VSDB version %u.%u, FreeSync range %u-%u Hz\n",
+		    connector->base.id, connector->name, data[3], data[4],
+		    min_vfreq, max_vfreq);
+}
+
 static void drm_parse_amd_vsdb(struct drm_connector *connector,
 			       const struct cea_db *db)
 {
@@ -6440,7 +6471,13 @@ static void drm_parse_amd_vsdb(struct drm_connector *connector,
 
 	p = (const struct amd_vsdb_v3_payload *)data;
 
-	if (p->version != 0x03) {
+	if (p->version == 0x01 || p->version == 0x02) {
+		drm_parse_amd_vsdb_freesync(connector, data);
+		return;
+	}
+
+	if (p->version != 0x03 ||
+	    cea_db_payload_len(db) < AMD_VSDB_V3_PAYLOAD_MIN_LEN) {
 		drm_dbg_kms(connector->dev,
 			    "[CONNECTOR:%d:%s] Unsupported AMD VSDB version %u\n",
 			    connector->base.id, connector->name, p->version);

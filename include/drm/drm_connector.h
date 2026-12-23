@@ -765,13 +765,27 @@ enum drm_bus_flags {
  * struct drm_amd_vsdb_info - AMD-specific VSDB information
  *
  * This structure holds information parsed from the AMD Vendor-Specific Data
- * Block (VSDB) version 3.
+ * Block (VSDB): the FreeSync refresh range of version 1 and 2 blocks, the
+ * remaining fields from version 3.
  */
 struct drm_amd_vsdb_info {
 	/**
-	 * @version: Version of the Vendor-Specific Data Block (VSDB)
+	 * @version: Version of the Vendor-Specific Data Block (VSDB), only set
+	 * for version 3
 	 */
 	u8 version;
+
+	/**
+	 * @freesync_min_vfreq: Minimum FreeSync refresh rate in Hz from a
+	 * version 1 or 2 block, 0 if not present
+	 */
+	u8 freesync_min_vfreq;
+
+	/**
+	 * @freesync_max_vfreq: Maximum FreeSync refresh rate in Hz from a
+	 * version 1 or 2 block, 0 if not present
+	 */
+	u8 freesync_max_vfreq;
 
 	/**
 	 * @replay_mode: Panel Replay supported
