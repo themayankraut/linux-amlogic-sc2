@@ -45,6 +45,9 @@ struct meson_encoder_hdmi {
 	unsigned long output_bus_fmt;
 	struct cec_notifier *cec_notifier;
 	struct drm_connector_funcs connector_funcs;
+	struct drm_connector_helper_funcs connector_helper_funcs;
+	int (*connector_atomic_check)(struct drm_connector *connector,
+				      struct drm_atomic_commit *state);
 	struct delayed_work edid_retry_work;
 	unsigned int edid_retries;
 };
@@ -103,6 +106,46 @@ static int meson_encoder_hdmi_fill_modes(struct drm_connector *connector,
 					       MESON_HDMI_EDID_FAST_RETRIES ?
 					       MESON_HDMI_EDID_RETRY_FAST_MS :
 					       MESON_HDMI_EDID_RETRY_SLOW_MS));
+
+	return 0;
+}
+
+/*
+ * The InfoFrames are only sent on a modeset, and nothing asks for one when
+ * only the HDR metadata changes: the bridge atomic_check hooks run only for
+ * a modeset. Ask for it from the connector check like dw-hdmi does for its
+ * own connector.
+ */
+static int meson_encoder_hdmi_connector_atomic_check(struct drm_connector *connector,
+						     struct drm_atomic_commit *state)
+{
+	struct meson_encoder_hdmi *encoder_hdmi =
+		container_of(connector->helper_private, struct meson_encoder_hdmi,
+			     connector_helper_funcs);
+	struct drm_connector_state *old_state =
+		drm_atomic_get_old_connector_state(state, connector);
+	struct drm_connector_state *new_state =
+		drm_atomic_get_new_connector_state(state, connector);
+	struct drm_crtc_state *crtc_state;
+	int ret;
+
+	if (encoder_hdmi->connector_atomic_check) {
+		ret = encoder_hdmi->connector_atomic_check(connector, state);
+		if (ret)
+			return ret;
+	}
+
+	if (!new_state->crtc)
+		return 0;
+
+	if (drm_connector_atomic_hdr_metadata_equal(old_state, new_state))
+		return 0;
+
+	crtc_state = drm_atomic_get_crtc_state(state, new_state->crtc);
+	if (IS_ERR(crtc_state))
+		return PTR_ERR(crtc_state);
+
+	crtc_state->mode_changed = true;
 
 	return 0;
 }
@@ -375,16 +418,11 @@ static int meson_encoder_hdmi_atomic_check(struct drm_bridge *bridge,
 					struct drm_connector_state *conn_state)
 {
 	struct meson_encoder_hdmi *encoder_hdmi = bridge_to_meson_encoder_hdmi(bridge);
-	struct drm_connector_state *old_conn_state =
-		drm_atomic_get_old_connector_state(conn_state->state, conn_state->connector);
 	struct meson_drm *priv = encoder_hdmi->priv;
 
 	encoder_hdmi->output_bus_fmt = bridge_state->output_bus_cfg.format;
 
 	dev_dbg(priv->dev, "output_bus_fmt %lx\n", encoder_hdmi->output_bus_fmt);
-
-	if (!drm_connector_atomic_hdr_metadata_equal(old_conn_state, conn_state))
-		crtc_state->mode_changed = true;
 
 	return 0;
 }
@@ -508,6 +546,16 @@ int meson_encoder_hdmi_probe(struct meson_drm *priv)
 	meson_encoder_hdmi->connector_funcs = *meson_encoder_hdmi->connector->funcs;
 	meson_encoder_hdmi->connector_funcs.fill_modes = meson_encoder_hdmi_fill_modes;
 	meson_encoder_hdmi->connector->funcs = &meson_encoder_hdmi->connector_funcs;
+
+	/* Same connector, with a modeset when the InfoFrame contents change */
+	meson_encoder_hdmi->connector_helper_funcs =
+		*meson_encoder_hdmi->connector->helper_private;
+	meson_encoder_hdmi->connector_atomic_check =
+		meson_encoder_hdmi->connector_helper_funcs.atomic_check;
+	meson_encoder_hdmi->connector_helper_funcs.atomic_check =
+		meson_encoder_hdmi_connector_atomic_check;
+	drm_connector_helper_add(meson_encoder_hdmi->connector,
+				 &meson_encoder_hdmi->connector_helper_funcs);
 
 	/*
 	 * We should have now in place:
