@@ -3467,6 +3467,21 @@ bool dw_hdmi_bus_fmt_is_420(struct dw_hdmi *hdmi)
 }
 EXPORT_SYMBOL_GPL(dw_hdmi_bus_fmt_is_420);
 
+/**
+ * dw_hdmi_get_tmds_char_rate() - Get the TMDS character rate of the mode
+ * @hdmi: dw-hdmi instance
+ *
+ * The rate depends on the output bus format (colour depth and YCbCr 4:2:0).
+ * It is set up before the PHY &dw_hdmi_phy_ops.init callback is called.
+ *
+ * Return: the TMDS character rate in Hz
+ */
+unsigned long dw_hdmi_get_tmds_char_rate(struct dw_hdmi *hdmi)
+{
+	return hdmi->hdmi_data.video_mode.mtmdsclock;
+}
+EXPORT_SYMBOL_GPL(dw_hdmi_get_tmds_char_rate);
+
 struct dw_hdmi *dw_hdmi_probe(struct platform_device *pdev,
 			      const struct dw_hdmi_plat_data *plat_data)
 {
