@@ -329,10 +329,12 @@ static enum drm_mode_status meson_encoder_hdmi_mode_valid(struct drm_bridge *bri
 {
 	struct meson_encoder_hdmi *encoder_hdmi = bridge_to_meson_encoder_hdmi(bridge);
 	struct meson_drm *priv = encoder_hdmi->priv;
-	bool is_hdmi2_sink = display_info->hdmi.scdc.supported;
+	bool is_hdmi2_sink = display_info->hdmi.scdc.supported ||
+			     (display_info->color_formats &
+			      BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420));
 	int vic = drm_match_cea_mode(mode);
+	bool yuv420_only, yuv420_also;
 	enum drm_mode_status status;
-	bool yuv420;
 
 	dev_dbg(priv->dev, "Modeline " DRM_MODE_FMT "\n", DRM_MODE_ARG(mode));
 
@@ -359,10 +361,25 @@ static enum drm_mode_status meson_encoder_hdmi_mode_valid(struct drm_bridge *bri
 	} else if (!meson_venc_hdmi_supported_vic(vic))
 		return MODE_BAD;
 
-	yuv420 = drm_mode_is_420_only(display_info, mode) ||
-		 (!is_hdmi2_sink && drm_mode_is_420_also(display_info, mode));
+	yuv420_only = drm_mode_is_420_only(display_info, mode);
+	yuv420_also = is_hdmi2_sink && drm_mode_is_420_also(display_info, mode);
 
-	return meson_encoder_hdmi_check_freqs(priv, mode, vic, yuv420, 8);
+	/*
+	 * Check the format dw-hdmi selects: RGB or YCbCr 4:4:4 when the sink
+	 * takes the TMDS rate, YCbCr 4:2:0 for a 4:2:0-only mode or when the
+	 * full rate does not fit (in the sink or in the clocks).
+	 */
+	if (!yuv420_only) {
+		status = MODE_CLOCK_HIGH;
+		if (!display_info->max_tmds_clock ||
+		    mode->clock <= display_info->max_tmds_clock)
+			status = meson_encoder_hdmi_check_freqs(priv, mode, vic,
+								false, 8);
+		if (status == MODE_OK || !yuv420_also)
+			return status;
+	}
+
+	return meson_encoder_hdmi_check_freqs(priv, mode, vic, true, 8);
 }
 
 static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
@@ -507,17 +524,19 @@ meson_encoder_hdmi_get_inp_bus_fmts(struct drm_bridge *bridge,
 	/*
 	 * 10-bit output is only supported on SC2, and only where the video
 	 * clocks can be set up for it: 3840x2160 at 50/60 Hz only as 4:2:0.
+	 * For 8-bit, only refuse a format the clocks cannot do when 4:2:0
+	 * can be used instead, as mode_valid() expects.
 	 */
-	if (bpc != 8) {
-		if (!meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
-			return NULL;
+	if (bpc != 8 && !meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+		return NULL;
 
-		if (meson_encoder_hdmi_check_freqs(priv, mode,
-						   drm_match_cea_mode(mode),
-						   meson_encoder_hdmi_bus_fmt_is_420(output_fmt),
-						   bpc) != MODE_OK)
-			return NULL;
-	}
+	if (meson_encoder_hdmi_check_freqs(priv, mode, drm_match_cea_mode(mode),
+					   meson_encoder_hdmi_bus_fmt_is_420(output_fmt),
+					   bpc) != MODE_OK &&
+	    (bpc != 8 ||
+	     (!meson_encoder_hdmi_bus_fmt_is_420(output_fmt) &&
+	      drm_mode_is_420(&conn_state->connector->display_info, mode))))
+		return NULL;
 
 	for (i = 0 ; i < ARRAY_SIZE(meson_encoder_hdmi_out_bus_fmts) ; ++i) {
 		if (output_fmt == meson_encoder_hdmi_out_bus_fmts[i]) {
