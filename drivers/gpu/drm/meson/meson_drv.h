@@ -15,6 +15,7 @@ struct drm_crtc;
 struct clk;
 struct drm_device;
 struct drm_plane;
+struct hdmi_spd_infoframe;
 struct meson_drm;
 struct meson_afbcd_ops;
 
@@ -69,6 +70,11 @@ struct meson_drm {
 	void *encoders[MESON_ENC_LAST];
 
 	const struct meson_drm_soc_limits *limits;
+
+	/* Set by the HDMI TX driver: sends the SPD InfoFrame, NULL stops it */
+	void *hdmi_tx;
+	void (*hdmi_tx_set_spd_infoframe)(void *hdmi_tx,
+					  const struct hdmi_spd_infoframe *frame);
 
 	/* Components Data */
 	struct {

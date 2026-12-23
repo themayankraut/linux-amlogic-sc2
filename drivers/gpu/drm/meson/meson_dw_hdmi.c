@@ -798,6 +798,14 @@ static int meson_enable_clk(struct device *dev, char *name)
 	return ret;
 }
 
+static void meson_dw_hdmi_set_spd_infoframe(void *hdmi_tx,
+					    const struct hdmi_spd_infoframe *frame)
+{
+	struct meson_dw_hdmi *meson_dw_hdmi = hdmi_tx;
+
+	dw_hdmi_set_spd_infoframe(meson_dw_hdmi->hdmi, frame);
+}
+
 static int meson_dw_hdmi_bind(struct device *dev, struct device *master,
 				void *data)
 {
@@ -946,6 +954,9 @@ static int meson_dw_hdmi_bind(struct device *dev, struct device *master,
 
 	meson_dw_hdmi->bridge = of_drm_find_and_get_bridge(pdev->dev.of_node);
 
+	priv->hdmi_tx = meson_dw_hdmi;
+	priv->hdmi_tx_set_spd_infoframe = meson_dw_hdmi_set_spd_infoframe;
+
 	DRM_DEBUG_DRIVER("HDMI controller initialized\n");
 
 	return 0;
@@ -957,6 +968,9 @@ static void meson_dw_hdmi_unbind(struct device *dev, struct device *master,
 	struct meson_dw_hdmi *meson_dw_hdmi = dev_get_drvdata(dev);
 	struct platform_device *pdev = to_platform_device(dev);
 	int irq = platform_get_irq(pdev, 0);
+
+	meson_dw_hdmi->priv->hdmi_tx_set_spd_infoframe = NULL;
+	meson_dw_hdmi->priv->hdmi_tx = NULL;
 
 	devm_free_irq(dev, irq, meson_dw_hdmi);
 	cancel_delayed_work_sync(&meson_dw_hdmi->hpd_work);

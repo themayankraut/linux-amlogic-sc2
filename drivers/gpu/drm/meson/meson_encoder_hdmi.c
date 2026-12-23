@@ -7,6 +7,7 @@
 
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/hdmi.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -55,6 +56,10 @@ struct meson_encoder_hdmi {
 	/* FreeSync refresh range of the sink in Hz, 0 when it has none */
 	unsigned int vrr_min_vfreq;
 	unsigned int vrr_max_vfreq;
+	/* Last FreeSync InfoFrame state sent: PB6 flags, PB7, PB8 */
+	u8 freesync_flags;
+	u8 freesync_min_hz;
+	u8 freesync_max_hz;
 };
 
 /* Video clocks for a mode: see meson_vclk_setup() */
@@ -162,6 +167,14 @@ meson_encoder_hdmi_connector_create_state(struct drm_connector *connector)
 
 	return state;
 }
+
+/* FreeSync over HDMI: an SPD InfoFrame with the AMD OUI, version 1 layout */
+#define MESON_FREESYNC_SUPPORTED	BIT(0)
+#define MESON_FREESYNC_ENABLED		BIT(1)
+#define MESON_FREESYNC_ACTIVE		BIT(2)
+
+/* The ENCP line counter has 13 bits */
+#define MESON_VRR_MAX_VTOTAL		8192
 
 /*
  * A sink can be seen connected before its EDID is readable: HDMI switches
@@ -690,6 +703,132 @@ static const struct drm_bridge_funcs meson_encoder_hdmi_bridge_funcs = {
 	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
 	.atomic_create_state = drm_atomic_helper_bridge_create_state,
 };
+
+/*
+ * Returns the frame length in lines at the lowest refresh rate the sink and
+ * the VENC can do for @mode, or 0 if the refresh rate of @mode cannot vary.
+ * Only the modes programmed from their timings can be stretched: the CEA
+ * table modes place the HDMI vsync differently.
+ */
+static unsigned int meson_encoder_hdmi_vrr_window(struct meson_encoder_hdmi *encoder_hdmi,
+						  const struct drm_display_mode *mode,
+						  unsigned int *min_hz,
+						  unsigned int *max_hz)
+{
+	unsigned int min_vfreq = READ_ONCE(encoder_hdmi->vrr_min_vfreq);
+	unsigned int max_vfreq = READ_ONCE(encoder_hdmi->vrr_max_vfreq);
+	unsigned int refresh = drm_mode_vrefresh(mode);
+	unsigned int vtotal_max;
+	u64 frame;
+
+	if (!encoder_hdmi->connector->vrr_capable_property ||
+	    !min_vfreq || max_vfreq <= min_vfreq)
+		return 0;
+
+	if (drm_match_cea_mode(mode) ||
+	    mode->flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLCLK) ||
+	    !mode->htotal || !mode->vtotal)
+		return 0;
+
+	if (refresh < min_vfreq || refresh > max_vfreq)
+		return 0;
+
+	/*
+	 * Rounded down, so the longest frame runs at min_vfreq or a little
+	 * above, which is what the sink is told. Only when the line counter
+	 * limits the frame is the lowest rate higher; then round it up.
+	 */
+	frame = div_u64(mode->clock * 1000ULL, mode->htotal * min_vfreq);
+	if (frame > MESON_VRR_MAX_VTOTAL) {
+		vtotal_max = MESON_VRR_MAX_VTOTAL;
+		*min_hz = DIV_ROUND_UP_ULL(mode->clock * 1000ULL,
+					   mode->htotal * vtotal_max);
+	} else {
+		vtotal_max = frame;
+		*min_hz = min_vfreq;
+	}
+	if (vtotal_max <= mode->vtotal)
+		return 0;
+
+	*max_hz = refresh;
+
+	return vtotal_max;
+}
+
+static void meson_encoder_hdmi_send_freesync(struct meson_encoder_hdmi *encoder_hdmi,
+					     u8 flags, u8 min_hz, u8 max_hz)
+{
+	struct meson_drm *priv = encoder_hdmi->priv;
+	struct hdmi_spd_infoframe frame;
+
+	if (flags == encoder_hdmi->freesync_flags &&
+	    min_hz == encoder_hdmi->freesync_min_hz &&
+	    max_hz == encoder_hdmi->freesync_max_hz)
+		return;
+
+	encoder_hdmi->freesync_flags = flags;
+	encoder_hdmi->freesync_min_hz = min_hz;
+	encoder_hdmi->freesync_max_hz = max_hz;
+
+	if (!priv->hdmi_tx_set_spd_infoframe)
+		return;
+
+	if (!flags) {
+		priv->hdmi_tx_set_spd_infoframe(priv->hdmi_tx, NULL);
+		return;
+	}
+
+	/* PB1-PB3 AMD OUI, PB6 flags, PB7 minimum and PB8 maximum rate */
+	hdmi_spd_infoframe_init(&frame, "", "");
+	frame.vendor[0] = 0x1a;
+	frame.vendor[5] = flags;
+	frame.vendor[6] = min_hz;
+	frame.vendor[7] = max_hz;
+
+	dev_dbg(priv->dev, "FreeSync InfoFrame flags %#x range %u-%u Hz\n",
+		flags, min_hz, max_hz);
+
+	priv->hdmi_tx_set_spd_infoframe(priv->hdmi_tx, &frame);
+}
+
+/**
+ * meson_encoder_hdmi_update_vrr() - Follow the variable refresh state
+ * @priv: the meson DRM device
+ * @crtc_state: new state of the CRTC
+ *
+ * Called on every commit of the CRTC. Announces FreeSync to the sink when
+ * the mode can vary and marks it active when userspace enabled VRR.
+ *
+ * Returns: the longest frame in lines while VRR is active, otherwise 0.
+ */
+unsigned int meson_encoder_hdmi_update_vrr(struct meson_drm *priv,
+					   const struct drm_crtc_state *crtc_state)
+{
+	struct meson_encoder_hdmi *encoder_hdmi = priv->encoders[MESON_ENC_HDMI];
+	unsigned int min_hz = 0, max_hz = 0, vtotal_max = 0;
+	u8 flags = 0;
+
+	if (!encoder_hdmi)
+		return 0;
+
+	if (crtc_state->encoder_mask & drm_encoder_mask(&encoder_hdmi->encoder))
+		vtotal_max = meson_encoder_hdmi_vrr_window(encoder_hdmi,
+							   &crtc_state->adjusted_mode,
+							   &min_hz, &max_hz);
+
+	if (vtotal_max) {
+		flags = MESON_FREESYNC_SUPPORTED | MESON_FREESYNC_ENABLED;
+		if (crtc_state->vrr_enabled)
+			flags |= MESON_FREESYNC_ACTIVE;
+	}
+
+	/* Like amdgpu: the full range while active, else the fixed rate */
+	meson_encoder_hdmi_send_freesync(encoder_hdmi, flags,
+					 flags & MESON_FREESYNC_ACTIVE ?
+					 min_hz : max_hz, max_hz);
+
+	return flags & MESON_FREESYNC_ACTIVE ? vtotal_max : 0;
+}
 
 int meson_encoder_hdmi_probe(struct meson_drm *priv)
 {

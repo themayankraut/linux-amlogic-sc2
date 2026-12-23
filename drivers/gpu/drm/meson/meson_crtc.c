@@ -12,6 +12,7 @@
 #include <linux/bitfield.h>
 #include <linux/soc/amlogic/meson-canvas.h>
 
+#include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_device.h>
 #include <drm/drm_print.h>
@@ -19,6 +20,7 @@
 #include <drm/drm_vblank.h>
 
 #include "meson_crtc.h"
+#include "meson_encoder_hdmi.h"
 #include "meson_plane.h"
 #include "meson_registers.h"
 #include "meson_venc.h"
@@ -236,11 +238,14 @@ static void meson_crtc_atomic_begin(struct drm_crtc *crtc,
 static void meson_crtc_atomic_flush(struct drm_crtc *crtc,
 				    struct drm_atomic_commit *state)
 {
+	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
 	struct meson_crtc *meson_crtc = to_meson_crtc(crtc);
 	struct meson_drm *priv = meson_crtc->priv;
 
 	priv->viu.osd1_commit = true;
 	priv->viu.vd1_commit = true;
+
+	meson_encoder_hdmi_update_vrr(priv, crtc_state);
 }
 
 static const struct drm_crtc_helper_funcs meson_crtc_helper_funcs = {
