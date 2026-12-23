@@ -112,6 +112,48 @@ int aml_hevc_init(void *priv);
 void aml_hevc_exit(void *priv);
 int aml_hevc_dec_run(void *priv);
 
+/* Most entries of the optional SPS RPS arrays, as the uAPI documents them. */
+#define AML_HEVC_MAX_ST_RPS	65
+#define AML_HEVC_MAX_LT_RPS	65
+
+struct v4l2_ctrl_hevc_sps;
+struct v4l2_ctrl_hevc_pps;
+struct v4l2_ctrl_hevc_decode_params;
+struct v4l2_ctrl_hevc_scaling_matrix;
+struct v4l2_ctrl_hevc_ext_sps_st_rps;
+struct v4l2_ctrl_hevc_ext_sps_lt_rps;
+
+/**
+ * struct aml_h265_hdr_ctrls - controls the parameter sets are rebuilt from
+ * @sps: V4L2_CID_STATELESS_HEVC_SPS
+ * @pps: V4L2_CID_STATELESS_HEVC_PPS
+ * @decode: V4L2_CID_STATELESS_HEVC_DECODE_PARAMS, for the short-term RPS
+ *	    fall-back; may be NULL
+ * @scaling: V4L2_CID_STATELESS_HEVC_SCALING_MATRIX; may be NULL
+ * @st_rps: V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS, NULL if not given
+ * @n_st: number of elements in @st_rps
+ * @lt_rps: V4L2_CID_STATELESS_HEVC_EXT_SPS_LT_RPS, NULL if not given
+ * @n_lt: number of elements in @lt_rps
+ */
+struct aml_h265_hdr_ctrls {
+	const struct v4l2_ctrl_hevc_sps *sps;
+	const struct v4l2_ctrl_hevc_pps *pps;
+	const struct v4l2_ctrl_hevc_decode_params *decode;
+	const struct v4l2_ctrl_hevc_scaling_matrix *scaling;
+	const struct v4l2_ctrl_hevc_ext_sps_st_rps *st_rps;
+	unsigned int n_st;
+	const struct v4l2_ctrl_hevc_ext_sps_lt_rps *lt_rps;
+	unsigned int n_lt;
+};
+
+/* Each returns the length of the Annex-B NAL unit written to @out. */
+int aml_h265_build_vps(u8 *out, size_t out_size,
+		       const struct v4l2_ctrl_hevc_sps *sps);
+int aml_h265_build_sps(u8 *out, size_t out_size,
+		       const struct aml_h265_hdr_ctrls *c);
+int aml_h265_build_pps(u8 *out, size_t out_size,
+		       const struct aml_h265_hdr_ctrls *c);
+
 /*
  * Reference lists for the picture, as POCs: [0] = 1 when valid, [1..16] L0,
  * [17..32] L1.  The microcode does not count explicitly coded long-term
