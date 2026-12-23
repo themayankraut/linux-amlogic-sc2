@@ -154,6 +154,11 @@
 		opp-799999987 {
 			opp-hz = /bits/ 64 <799999987>;
 		};
+
+		/* from GP0, set to 846 MHz for the GPU below */
+		opp-846000000 {
+			opp-hz = /bits/ 64 <846000000>;
+		};
 	};
 
 	timer {
@@ -912,6 +917,9 @@
 					 <&clkc_periphs CLKID_MALI>;
 				clock-names = "gpu", "bus";
 				resets = <&reset RESET_MALI_APB>, <&reset RESET_MALI>;
+				/* the vendor's top GPU step, 3384 MHz / 4 */
+				assigned-clocks = <&clkc_pll CLKID_GP0_PLL>;
+				assigned-clock-rates = <846000000>;
 				operating-points-v2 = <&gpu_opp_table>;
 				#cooling-cells = <2>;
 			};
