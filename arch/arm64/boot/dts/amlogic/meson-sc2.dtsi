@@ -526,13 +526,6 @@
 				clock-names = "xtal";
 				#clock-cells = <1>;
 				amlogic,secure-monitor = <&sm>;
-				/*
-				 * Run the HDMI PLL DCO at 5.94 GHz like Amlogic does, so
-				 * the HDMI modes are made with the output dividers (/2 for
-				 * 1080p120, /4 for 1080p60) rather than a sub-3 GHz DCO.
-				 */
-				assigned-clocks = <&clkc_pll CLKID_HDMI_PLL_DCO>;
-				assigned-clock-rates-u64 = /bits/ 64 <5940000000>;
 			};
 
 			eth_phy: mdio-multiplexer@28000 {
@@ -949,7 +942,8 @@
 					  <&clkc_periphs CLKID_VCLK_SEL>,
 					  <&clkc_periphs CLKID_CTS_ENCP_SEL>,
 					  <&clkc_periphs CLKID_HDMI_TX_SEL>,
-					  <&clkc_periphs CLKID_VID_PLL_SEL>;
+					  <&clkc_periphs CLKID_VID_PLL_SEL>,
+					  <&clkc_pll CLKID_HDMI_PLL_DCO>;
 			assigned-clock-parents = <&clkc_pll CLKID_FCLK_DIV3>,
 						 <0>,
 						 <&clkc_periphs CLKID_VPU_0>,
@@ -959,17 +953,15 @@
 						 <&clkc_periphs CLKID_VID_PLL>,
 						 <&clkc_periphs CLKID_VCLK_DIV1>,
 						 <&clkc_periphs CLKID_VCLK_DIV1>,
-						 <&clkc_periphs CLKID_VID_PLL_DIV>;
-			assigned-clock-rates = <0>,
-					       <666666666>,
-					       <0>,
-					       <0>,
-					       <250000000>,
-					       <0>,
-					       <0>,
-					       <0>,
-					       <0>,
-					       <0>;
+						 <&clkc_periphs CLKID_VID_PLL_DIV>,
+						 <0>;
+			/*
+			 * The HDMI PLL DCO runs at 5.94 GHz like on Amlogic's kernel (the
+			 * modes then use the /2 and /4 output dividers). Set it when the
+			 * display driver probes, not at clock registration: U-Boot's boot
+			 * logo mode is still running then and would be disturbed.
+			 */
+			assigned-clock-rates-u64 = /bits/ 64 <0 666666666 0 0 250000000 0 0 0 0 0 5940000000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
