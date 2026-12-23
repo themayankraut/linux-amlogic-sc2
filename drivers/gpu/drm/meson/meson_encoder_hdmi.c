@@ -170,6 +170,21 @@ meson_encoder_hdmi_connector_create_state(struct drm_connector *connector)
  * probe again: every second at first, then every ten seconds, until the
  * EDID can be read. A sink without any EDID can be driven with video=.
  */
+/*
+ * The colorimetries that the AVI InfoFrame can carry without the additional
+ * colorimetry extension (DCI-P3 needs it)
+ */
+#define MESON_HDMI_COLORSPACES	(BIT(DRM_MODE_COLORIMETRY_SMPTE_170M_YCC) | \
+				 BIT(DRM_MODE_COLORIMETRY_BT709_YCC) | \
+				 BIT(DRM_MODE_COLORIMETRY_XVYCC_601) | \
+				 BIT(DRM_MODE_COLORIMETRY_XVYCC_709) | \
+				 BIT(DRM_MODE_COLORIMETRY_SYCC_601) | \
+				 BIT(DRM_MODE_COLORIMETRY_OPYCC_601) | \
+				 BIT(DRM_MODE_COLORIMETRY_OPRGB) | \
+				 BIT(DRM_MODE_COLORIMETRY_BT2020_CYCC) | \
+				 BIT(DRM_MODE_COLORIMETRY_BT2020_RGB) | \
+				 BIT(DRM_MODE_COLORIMETRY_BT2020_YCC))
+
 #define MESON_HDMI_EDID_RETRY_FAST_MS	1000
 #define MESON_HDMI_EDID_RETRY_SLOW_MS	10000
 #define MESON_HDMI_EDID_FAST_RETRIES	10
@@ -222,8 +237,8 @@ static int meson_encoder_hdmi_fill_modes(struct drm_connector *connector,
 
 /*
  * The InfoFrames are only sent on a modeset, and nothing asks for one when
- * only the HDR metadata changes: the bridge atomic_check hooks run only for
- * a modeset. Ask for it from the connector check like dw-hdmi does for its
+ * only the HDR metadata or the Colorspace changes: the bridge atomic_check
+ * hooks run only for a modeset. Ask for it from the connector check like dw-hdmi does for its
  * own connector.
  */
 static int meson_encoder_hdmi_connector_atomic_check(struct drm_connector *connector,
@@ -248,7 +263,8 @@ static int meson_encoder_hdmi_connector_atomic_check(struct drm_connector *conne
 	if (!new_state->crtc)
 		return 0;
 
-	if (drm_connector_atomic_hdr_metadata_equal(old_state, new_state))
+	if (drm_connector_atomic_hdr_metadata_equal(old_state, new_state) &&
+	    old_state->colorspace == new_state->colorspace)
 		return 0;
 
 	crtc_state = drm_atomic_get_crtc_state(state, new_state->crtc);
@@ -707,8 +723,14 @@ int meson_encoder_hdmi_probe(struct meson_drm *priv)
 
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL) ||
 	    meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
-	    meson_vpu_is_g12a_gen(priv))
+	    meson_vpu_is_g12a_gen(priv)) {
 		drm_connector_attach_hdr_output_metadata_property(meson_encoder_hdmi->connector);
+
+		/* BT.2020 for HDR, sent in the AVI InfoFrame by dw-hdmi */
+		if (!drm_mode_create_hdmi_colorspace_property(meson_encoder_hdmi->connector,
+							      MESON_HDMI_COLORSPACES))
+			drm_connector_attach_colorspace_property(meson_encoder_hdmi->connector);
+	}
 
 	/* SC2 can send 10-bit, 8-bit stays the default (see create_state) */
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
