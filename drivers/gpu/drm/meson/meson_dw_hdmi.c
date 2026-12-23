@@ -123,6 +123,17 @@
 #define HDMI_PHY_CNTL4		0x10
 #define HDMI_PHY_CNTL5		0x14
 
+/* Synopsys controller registers, see bridge/synopsys/dw-hdmi.h */
+#define DWC_VP_PR_CD			0x0801
+#define DWC_FC_AVICONF0			0x1019
+#define DWC_FC_SCRAMBLER_CTRL		0x10e1
+#define DWC_MC_CLKDIS			0x4001
+#define  DWC_MC_CLKDIS_PIXELCLK		BIT(0)
+#define  DWC_MC_CLKDIS_TMDSCLK		BIT(1)
+#define  DWC_MC_CLKDIS_CSCCLK		BIT(4)
+#define DWC_MC_SWRSTZ			0x4002
+#define  DWC_MC_SWRSTZ_TMDSSWRST	BIT(1)
+
 static DEFINE_SPINLOCK(reg_lock);
 
 enum meson_venc_source {
@@ -162,6 +173,14 @@ struct meson_dw_hdmi {
 	struct dw_hdmi *hdmi;
 	struct drm_bridge *bridge;
 	struct delayed_work hpd_work;
+
+	/*
+	 * boot_link: the bootloader left the controller and the PHY running,
+	 * until the first PHY init. keep_window: that PHY init kept the link,
+	 * until the end of the controller setup (see meson_dw_hdmi_reg_write).
+	 */
+	bool boot_link;
+	bool keep_window;
 };
 
 /*
@@ -404,6 +423,57 @@ static inline void meson_dw_hdmi_phy_reset(struct meson_dw_hdmi *dw_hdmi)
 	mdelay(2);
 }
 
+/*
+ * First PHY init after a boot with the boot logo: when the encoder kept the
+ * boot mode and the PHY already runs with the settings and TMDS clock
+ * pattern this mode needs, keep the link instead of resetting the PHY and
+ * restarting the encoder, which makes the sink resynchronize for seconds.
+ */
+static bool meson_dw_hdmi_keep_link(struct meson_dw_hdmi *dw_hdmi,
+				    unsigned int tmds_rate)
+{
+	static const unsigned int regs[] = {
+		HDMI_PHY_CNTL0, HDMI_PHY_CNTL3, HDMI_PHY_CNTL5,
+	};
+	unsigned int before[ARRAY_SIZE(regs)];
+	unsigned int val;
+	int i;
+
+	dw_hdmi->keep_window = false;
+	if (!dw_hdmi->boot_link)
+		return false;
+	dw_hdmi->boot_link = false;
+
+	if (!dw_hdmi->priv->venc.boot_kept || tmds_rate > 340000)
+		return false;
+
+	if (dw_hdmi->data->top_read(dw_hdmi, HDMITX_TOP_TMDS_CLK_PTTN_01) != 0x001f001f ||
+	    dw_hdmi->data->top_read(dw_hdmi, HDMITX_TOP_TMDS_CLK_PTTN_23) != 0x001f001f) {
+		dev_info(dw_hdmi->dev, "Boot TMDS clock pattern differs, PHY reset\n");
+		return false;
+	}
+
+	/* Rewriting the same PHY settings does not disturb the link */
+	for (i = 0; i < ARRAY_SIZE(regs); i++)
+		regmap_read(dw_hdmi->phy, dw_hdmi->phy_base + regs[i], &before[i]);
+
+	meson_hdmi_phy_setup_mode(dw_hdmi, tmds_rate);
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+		regmap_read(dw_hdmi->phy, dw_hdmi->phy_base + regs[i], &val);
+		if (val != before[i]) {
+			dev_info(dw_hdmi->dev,
+				 "Boot PHY setting %#x: %08x -> %08x, PHY reset\n",
+				 regs[i], before[i], val);
+			return false;
+		}
+	}
+
+	dw_hdmi->keep_window = true;
+
+	return true;
+}
+
 static int dw_hdmi_phy_init(struct dw_hdmi *hdmi, void *data,
 			    const struct drm_display_info *display,
 			    const struct drm_display_mode *mode)
@@ -417,6 +487,12 @@ static int dw_hdmi_phy_init(struct dw_hdmi *hdmi, void *data,
 
 	DRM_DEBUG_DRIVER("\"%s\" tmds %u kHz div%d\n", mode->name, tmds_rate,
 			 tmds_rate > 340000 ? 40 : 10);
+
+	if (meson_dw_hdmi_keep_link(dw_hdmi, tmds_rate)) {
+		dw_hdmi_set_high_tmds_clock_ratio(hdmi, display);
+		dev_info(dw_hdmi->dev, "Keeping the HDMI link of the bootloader\n");
+		return 0;
+	}
 
 	/* TMDS pattern setup */
 	if (tmds_rate > 340000) {
@@ -490,6 +566,9 @@ static void dw_hdmi_phy_disable(struct dw_hdmi *hdmi,
 	struct meson_dw_hdmi *dw_hdmi = (struct meson_dw_hdmi *)data;
 
 	DRM_DEBUG_DRIVER("\n");
+
+	dw_hdmi->boot_link = false;
+	dw_hdmi->keep_window = false;
 
 	/* Fallback to init mode */
 	meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL1, dw_hdmi->data->cntl1_init);
@@ -609,11 +688,42 @@ static int meson_dw_hdmi_reg_read(void *context, unsigned int reg,
 
 }
 
+/*
+ * While the controller setup of a kept boot link runs, from the encoder
+ * keeping the boot mode until the overflow workaround at the end of the
+ * setup, do not gate the video clocks of the controller and do not reset
+ * its TMDS encoder: both briefly stop the TMDS data, which is enough for
+ * some sinks to drop the link. The scrambler, whose settings need such a
+ * reset, is known to stay off (see meson_dw_hdmi_boot_link_running()).
+ */
+static unsigned int meson_dw_hdmi_keep_filter(struct meson_dw_hdmi *dw_hdmi,
+					      unsigned int reg,
+					      unsigned int val)
+{
+	if (!dw_hdmi->keep_window &&
+	    !(dw_hdmi->boot_link && dw_hdmi->priv->venc.boot_kept))
+		return val;
+
+	switch (reg) {
+	case DWC_MC_CLKDIS:
+		return val & ~(DWC_MC_CLKDIS_PIXELCLK | DWC_MC_CLKDIS_TMDSCLK |
+			       DWC_MC_CLKDIS_CSCCLK);
+	case DWC_MC_SWRSTZ:
+		/* The last TMDS reset of the setup ends the window */
+		if (!(val & DWC_MC_SWRSTZ_TMDSSWRST) && dw_hdmi->keep_window)
+			dw_hdmi->keep_window = false;
+		return val | DWC_MC_SWRSTZ_TMDSSWRST;
+	default:
+		return val;
+	}
+}
+
 static int meson_dw_hdmi_reg_write(void *context, unsigned int reg,
 				   unsigned int val)
 {
 	struct meson_dw_hdmi *dw_hdmi = context;
 
+	val = meson_dw_hdmi_keep_filter(dw_hdmi, reg, val);
 	dw_hdmi->data->dwc_write(dw_hdmi, reg, val);
 
 	return 0;
@@ -719,6 +829,46 @@ static const struct regmap_config meson_dw_hdmi_phy_regmap_config = {
 	.max_register = HDMI_PHY_CNTL5,
 };
 
+/*
+ * The SC2 bootloader leaves ENCP, the controller and the PHY running with
+ * its boot logo. Only hand the link over when the PHY is configured,
+ * enabled and out of reset as dw_hdmi_phy_init() leaves it, the controller
+ * is out of reset, does not scramble and sends 8 or 10 bits per component.
+ */
+static bool meson_dw_hdmi_boot_link_running(struct meson_dw_hdmi *dw_hdmi)
+{
+	unsigned int cntl0, cntl1, sw_reset, scrambler, avi, depth, bpc;
+
+	if (!dw_hdmi->priv->venc.boot_active ||
+	    !dw_hdmi_is_compatible(dw_hdmi, "amlogic,meson-sc2-dw-hdmi"))
+		return false;
+
+	regmap_read(dw_hdmi->phy, dw_hdmi->phy_base + HDMI_PHY_CNTL0, &cntl0);
+	regmap_read(dw_hdmi->phy, dw_hdmi->phy_base + HDMI_PHY_CNTL1, &cntl1);
+	sw_reset = dw_hdmi->data->top_read(dw_hdmi, HDMITX_TOP_SW_RESET);
+	scrambler = dw_hdmi->data->dwc_read(dw_hdmi, DWC_FC_SCRAMBLER_CTRL);
+	avi = dw_hdmi->data->dwc_read(dw_hdmi, DWC_FC_AVICONF0);
+	depth = dw_hdmi->data->dwc_read(dw_hdmi, DWC_VP_PR_CD) >> 4;
+
+	dev_info(dw_hdmi->dev,
+		 "Boot link: PHY %08x %08x, reset %#x, scrambler %#x, AVI %#x (%s), depth %u (%s)\n",
+		 cntl0, cntl1, sw_reset, scrambler, avi,
+		 (avi & 0x3) == 0 ? "RGB" : (avi & 0x3) == 1 ? "YCbCr 4:2:2" :
+		 (avi & 0x3) == 2 ? "YCbCr 4:4:4" : "YCbCr 4:2:0",
+		 depth, depth == 0 || depth == 4 ? "8-bit" :
+		 depth == 5 ? "10-bit" : depth == 6 ? "12-bit" : "other");
+
+	bpc = depth == 0 || depth == 4 ? 8 : depth == 5 ? 10 : 0;
+	if (cntl0 == dw_hdmi->data->cntl0_init || (cntl1 & 0xf) != 0xe ||
+	    sw_reset || (scrambler & BIT(0)))
+		bpc = 0;
+
+	/* The encoder adopts the colour depth of the boot link */
+	dw_hdmi->priv->venc.boot_bpc = bpc;
+
+	return bpc;
+}
+
 static void meson_dw_hdmi_init(struct meson_dw_hdmi *meson_dw_hdmi)
 {
 	struct meson_drm *priv = meson_dw_hdmi->priv;
@@ -733,6 +883,14 @@ static void meson_dw_hdmi_init(struct meson_dw_hdmi *meson_dw_hdmi)
 
 		/* Bring HDMITX MEM output of power down */
 		regmap_update_bits(priv->hhi, HHI_MEM_PD_REG0, 0xff << 8, 0);
+	}
+
+	/* Keep the controller and the PHY of the boot logo running */
+	if (meson_dw_hdmi->boot_link) {
+		meson_dw_hdmi->data->top_write(meson_dw_hdmi, HDMITX_TOP_CLK_CNTL,
+			meson_dw_hdmi->data->top_read(meson_dw_hdmi,
+						      HDMITX_TOP_CLK_CNTL) | 0xff);
+		goto enable_irq;
 	}
 
 	/* Reset HDMITX APB & TX & PHY */
@@ -766,6 +924,7 @@ static void meson_dw_hdmi_init(struct meson_dw_hdmi *meson_dw_hdmi)
 	meson_dw_hdmi_phy_write(meson_dw_hdmi, HDMI_PHY_CNTL0,
 				meson_dw_hdmi->data->cntl0_init);
 
+enable_irq:
 	/* Enable HDMI-TX Interrupt */
 	meson_dw_hdmi->data->top_write(meson_dw_hdmi, HDMITX_TOP_INTR_STAT_CLR,
 				       HDMITX_TOP_INTR_CORE);
@@ -927,6 +1086,7 @@ static int meson_dw_hdmi_bind(struct device *dev, struct device *master,
 		return ret;
 	}
 
+	meson_dw_hdmi->boot_link = meson_dw_hdmi_boot_link_running(meson_dw_hdmi);
 	meson_dw_hdmi_init(meson_dw_hdmi);
 
 	/* Bridge / Connector */
@@ -1006,6 +1166,8 @@ static int __maybe_unused meson_dw_hdmi_pm_resume(struct device *dev)
 	if (!meson_dw_hdmi)
 		return 0;
 
+	/* The boot logo link does not survive a suspend */
+	meson_dw_hdmi->boot_link = false;
 	meson_dw_hdmi_init(meson_dw_hdmi);
 
 	dw_hdmi_resume(meson_dw_hdmi->hdmi);
