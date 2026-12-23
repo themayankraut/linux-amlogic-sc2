@@ -694,8 +694,26 @@ static bool h265_rps_poc(struct aml_hevc_ctx *h, int i, int *poc, bool *used, bo
 
 /* Debug: log each picture's POC, RPS entries and the slots' POCs. */
 
-/* apply_ref_pic_set(): everything the current RPS does not name stops being
- * a reference.
+/*
+ * An IDR or BLA picture, or a CRA picture that starts the stream or follows
+ * an end of sequence, has NoRaslOutputFlag set: every picture in the DPB
+ * stops being a reference (8.3.2), whatever the RPS says.
+ */
+static void h265_flush_refs(struct aml_hevc_ctx *h)
+{
+	int i;
+
+	for (i = 0; i < H265_SLOTS; i++) {
+		h->pic[i].referenced = false;
+		h->pic[i].long_term = false;
+	}
+}
+
+/*
+ * apply_ref_pic_set(): everything the current RPS does not name stops being
+ * a reference.  This runs before the current picture has a slot, so every
+ * picture looked at here is an earlier one, including one with the current
+ * POC: that can only be left over from an earlier coded video sequence.
  */
 static void h265_apply_rps(struct aml_hevc_ctx *h)
 {
@@ -706,7 +724,7 @@ static void h265_apply_rps(struct aml_hevc_ctx *h)
 		bool found = false;
 
 		pic->long_term = false;
-		if (!pic->valid || !pic->referenced || pic->poc == h->curr_poc)
+		if (!pic->valid || !pic->referenced || i == h->cur)
 			continue;
 		for (j = 0; j < 16; j++) {
 			int poc;
@@ -1186,6 +1204,19 @@ static void h265_config_sao(struct aml_hevc_ctx *h)
 	wr(hw, HEVC_SAO_CTRL0, v2);
 }
 
+/* sps_max_dec_pic_buffering_minus1 of the highest sub-layer, from the SPS control */
+static int h265_sps_dpb_minus1(struct aml_hevc_ctx *h)
+{
+	struct v4l2_ctrl *ctrl = v4l2_ctrl_find(&h->v4l2_ctx->ctrl_handler,
+						V4L2_CID_STATELESS_HEVC_SPS);
+	const struct v4l2_ctrl_hevc_sps *sps;
+
+	if (!ctrl)
+		return 0;
+	sps = ctrl->p_cur.p;
+	return sps->sps_max_dec_pic_buffering_minus1;
+}
+
 static void h265_read_rpm(struct aml_hevc_ctx *h)
 {
 	const u16 *raw = h->side_v + (h->rpm - h->side_p);
@@ -1205,6 +1236,7 @@ static int h265_slice_header(struct aml_hevc_ctx *h)
 	struct aml_vdec_hw *hw = h->hw;
 	u16 *p = h->p;
 	int i, ret, col_ref;
+	bool no_rasl_output;
 
 	h->temporal_id = p[P_TEMPORAL_ID];
 	h->nal_type = p[P_NAL_UNIT_TYPE];
@@ -1280,6 +1312,14 @@ static int h265_slice_header(struct aml_hevc_ctx *h)
 			h->prev_tid0_poc = h->curr_poc;
 	}
 
+	no_rasl_output = h->nal_type == H265_NAL_IDR_W_RADL ||
+			 h->nal_type == H265_NAL_IDR_N_LP ||
+			 h->nal_type == H265_NAL_BLA_W_LP ||
+			 h->nal_type == H265_NAL_BLA_W_RADL ||
+			 h->nal_type == H265_NAL_BLA_N_LP ||
+			 (h->nal_type == H265_NAL_CRA &&
+			  h->poc_random_access == H265_MAX_INT);
+
 	/* skip RASL pictures after the CRA/BLA the stream starts on */
 	if (h->poc_random_access == H265_MAX_INT) {
 		if (h->nal_type == H265_NAL_CRA || h->nal_type == H265_NAL_BLA_W_LP ||
@@ -1304,15 +1344,26 @@ static int h265_slice_header(struct aml_hevc_ctx *h)
 		int slot = -1;
 
 		h->new_pic = true;
-		h265_apply_rps(h);
+		h->cur = -1;
+		if (no_rasl_output)
+			h265_flush_refs(h);
+		else
+			h265_apply_rps(h);
 
 		/*
-		 * A slot per picture the DPB can hold, plus the current one and
-		 * one spare.  Allocating the worst case (16 + 2) regardless costs
-		 * 18 x 13 MB at 4K, which with the capture pool does not fit in
-		 * CMA; a 4K stream's DPB is 6 or so.
+		 * The DPB size, max_dec_pic_buffering_minus1 + 1, counts the
+		 * picture being decoded, so at most that many minus one earlier
+		 * pictures are references.  A slot is free again as soon as its
+		 * picture stops being one: the picture goes to the capture buffer
+		 * when it is decoded, nothing holds a slot for output.  Take the
+		 * DPB size plus two spares, for the highest sub-layer the SPS
+		 * control gives as well as for the parameter block's sub-layer 0.
+		 * Allocating the worst case (16 + 2) regardless costs 18 x 13 MB
+		 * at 4K, which with the capture pool does not fit in CMA; a 4K
+		 * stream's DPB is 6 or so.
 		 */
-		h->nslots = clamp_t(int, p[P_SPS_MAX_DEC_PIC_BUFFERING_MINUS1_0] + 3,
+		h->nslots = clamp_t(int, max_t(int, p[P_SPS_MAX_DEC_PIC_BUFFERING_MINUS1_0],
+					       h265_sps_dpb_minus1(h)) + 3,
 				    4, H265_SLOTS);
 		ret = h265_alloc_pics(h);
 		if (ret)
@@ -1324,8 +1375,18 @@ static int h265_slice_header(struct aml_hevc_ctx *h)
 			}
 		}
 		if (slot < 0) {
-			dev_err(hw->dev, "hevc: no free picture buffer\n");
-			return -ENOBUFS;
+			/*
+			 * Only a stream that keeps more references than its
+			 * DPB size can get here.  Give up the oldest reference
+			 * rather than fail this and every later picture.
+			 */
+			for (i = 0; i < h->nslots; i++)
+				if (slot < 0 ||
+				    h->pic[i].decode_idx < h->pic[slot].decode_idx)
+					slot = i;
+			dev_warn_ratelimited(hw->dev,
+					     "hevc: DPB overflow, dropping reference poc %d\n",
+					     h->pic[slot].poc);
 		}
 		h->cur = slot;
 		h->pic[slot].valid = true;
