@@ -221,8 +221,13 @@ static void vp9_config_workspace(struct aml_vdec_hw *hw)
 	wr(hw, HEVC_RPM_BUFFER, vp9_ws.rpm);
 	wr(hw, HEVC_SHORT_TERM_RPS, vp9_ws.short_term_rps);
 	wr(hw, HEVC_PPS_BUFFER, vp9_ws.pps);
-	wr(hw, HEVC_STREAM_SWAP_BUFFER, vp9_ws.swap_buf);
-	wr(hw, HEVC_STREAM_SWAP_BUFFER2, vp9_ws.swap_buf2);
+	/*
+	 * HEVC_STREAM_SWAP_BUFFER and HEVC_STREAM_SWAP_BUFFER2 stay alone:
+	 * the VP9 MMU microcode of G12A and later does not use them, and the
+	 * HEVC swap build keeps the secure world's swap area address in
+	 * HEVC_STREAM_SWAP_BUFFER2.  The two areas stay carved out so the
+	 * rest of the workspace keeps its layout.
+	 */
 	wr(hw, VP9_PROB_SWAP_BUFFER, vp9_ws.prob);
 	wr(hw, VP9_COUNT_SWAP_BUFFER, vp9_ws.count);
 	wr(hw, VP9_SEG_MAP_BUFFER, vp9_ws.seg_map);
