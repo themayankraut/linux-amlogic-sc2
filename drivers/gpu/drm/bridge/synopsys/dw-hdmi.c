@@ -2713,12 +2713,101 @@ static void dw_hdmi_add_output_bus_fmt(u32 *output_fmts, unsigned int *num,
 	output_fmts[(*num)++] = bus_format;
 }
 
+/*
+ * Add the RGB, YCbCr 4:4:4 and 4:2:2 formats: the deep colour ones, ordered
+ * from 16bit to 10bit, or the 8bit ones.
+ */
+static void dw_hdmi_add_444_output_bus_fmts(u32 *output_fmts,
+					    unsigned int *num, u8 max_bpc,
+					    const struct drm_display_info *info,
+					    const struct drm_display_mode *mode,
+					    bool deep_color)
+{
+	bool yuv422 = info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422);
+	bool yuv444 = info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444);
+	u8 yuv444_dc = info->edid_hdmi_ycbcr444_dc_modes;
+
+	if (!deep_color) {
+		/* Default 8bit RGB fallback */
+		dw_hdmi_add_output_bus_fmt(output_fmts, num,
+					   MEDIA_BUS_FMT_RGB888_1X24,
+					   info, mode);
+
+		if (yuv422)
+			dw_hdmi_add_output_bus_fmt(output_fmts, num,
+						   MEDIA_BUS_FMT_UYVY8_1X16,
+						   info, mode);
+
+		if (yuv444)
+			dw_hdmi_add_output_bus_fmt(output_fmts, num,
+						   MEDIA_BUS_FMT_YUV8_1X24,
+						   info, mode);
+		return;
+	}
+
+	/*
+	 * YCbCr 4:4:4 first: it needs no colour space conversion of the
+	 * YCbCr video and keeps the full chroma resolution.
+	 */
+	if (max_bpc >= 16 && info->bpc == 16) {
+		if (yuv444 && (yuv444_dc & DRM_EDID_HDMI_DC_48))
+			dw_hdmi_add_output_bus_fmt(output_fmts, num,
+						   MEDIA_BUS_FMT_YUV16_1X48,
+						   info, mode);
+
+		dw_hdmi_add_output_bus_fmt(output_fmts, num,
+					   MEDIA_BUS_FMT_RGB161616_1X48,
+					   info, mode);
+	}
+
+	if (max_bpc >= 12 && info->bpc >= 12) {
+		if (yuv444 && (yuv444_dc & DRM_EDID_HDMI_DC_36))
+			dw_hdmi_add_output_bus_fmt(output_fmts, num,
+						   MEDIA_BUS_FMT_YUV12_1X36,
+						   info, mode);
+
+		dw_hdmi_add_output_bus_fmt(output_fmts, num,
+					   MEDIA_BUS_FMT_RGB121212_1X36,
+					   info, mode);
+
+		if (yuv422)
+			dw_hdmi_add_output_bus_fmt(output_fmts, num,
+						   MEDIA_BUS_FMT_UYVY12_1X24,
+						   info, mode);
+	}
+
+	if (max_bpc >= 10 && info->bpc >= 10) {
+		if (yuv444 && (yuv444_dc & DRM_EDID_HDMI_DC_30))
+			dw_hdmi_add_output_bus_fmt(output_fmts, num,
+						   MEDIA_BUS_FMT_YUV10_1X30,
+						   info, mode);
+
+		dw_hdmi_add_output_bus_fmt(output_fmts, num,
+					   MEDIA_BUS_FMT_RGB101010_1X30,
+					   info, mode);
+
+		if (yuv422)
+			dw_hdmi_add_output_bus_fmt(output_fmts, num,
+						   MEDIA_BUS_FMT_UYVY10_1X20,
+						   info, mode);
+	}
+}
+
+/* Add the YCbCr 4:2:0 formats, the deep colour ones or the 8bit one */
 static void dw_hdmi_add_yuv420_output_bus_fmts(u32 *output_fmts,
 					       unsigned int *num, u8 max_bpc,
 					       const struct drm_display_info *info,
-					       const struct drm_display_mode *mode)
+					       const struct drm_display_mode *mode,
+					       bool deep_color)
 {
-	/* Order bus formats from 16bit to 8bit if supported */
+	if (!deep_color) {
+		dw_hdmi_add_output_bus_fmt(output_fmts, num,
+					   MEDIA_BUS_FMT_UYYVYY8_0_5X24,
+					   info, mode);
+		return;
+	}
+
+	/* Order bus formats from 16bit to 10bit if supported */
 	if (max_bpc >= 16 && info->bpc == 16 &&
 	    (info->hdmi.y420_dc_modes & DRM_EDID_YCBCR420_DC_48))
 		dw_hdmi_add_output_bus_fmt(output_fmts, num,
@@ -2736,9 +2825,6 @@ static void dw_hdmi_add_yuv420_output_bus_fmts(u32 *output_fmts,
 		dw_hdmi_add_output_bus_fmt(output_fmts, num,
 					   MEDIA_BUS_FMT_UYYVYY10_0_5X30,
 					   info, mode);
-
-	dw_hdmi_add_output_bus_fmt(output_fmts, num,
-				   MEDIA_BUS_FMT_UYYVYY8_0_5X24, info, mode);
 }
 
 static u32 *dw_hdmi_bridge_atomic_get_output_bus_fmts(struct drm_bridge *bridge,
@@ -2783,80 +2869,29 @@ static u32 *dw_hdmi_bridge_atomic_get_output_bus_fmts(struct drm_bridge *bridge,
 	 * If the current mode enforces 4:2:0, only offer the 4:2:0 formats.
 	 * A mode that also allows 4:2:0 is sent as 4:4:4 or RGB when the
 	 * sink takes that TMDS rate, 4:2:0 halves the chroma resolution.
+	 * Formats the sink cannot take at their TMDS rate are skipped.
+	 *
+	 * Deep colour is only offered when the max bpc property allows it,
+	 * and then comes first: a client that raises max bpc asks for it,
+	 * typically for HDR. It is worth more than full chroma resolution,
+	 * so 4:2:0 deep colour goes before 8bit RGB and 4:4:4 (3840x2160 at
+	 * 60 Hz only fits HDMI 2.0 at 10bit as 4:2:0).
 	 */
-	if (yuv420_only)
-		goto yuv420;
+	if (!yuv420_only)
+		dw_hdmi_add_444_output_bus_fmts(output_fmts, &i, max_bpc,
+						info, mode, true);
 
-	/*
-	 * Order bus formats from 16bit to 8bit and from YUV422 to RGB
-	 * if supported. Formats the sink cannot take at this TMDS rate are
-	 * skipped.
-	 */
-
-	/* Default 8bit RGB fallback */
-	dw_hdmi_add_output_bus_fmt(output_fmts, &i, MEDIA_BUS_FMT_RGB888_1X24,
-				   info, mode);
-
-	if (max_bpc >= 16 && info->bpc == 16) {
-		if ((info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444)) &&
-		    (info->edid_hdmi_ycbcr444_dc_modes & DRM_EDID_HDMI_DC_48))
-			dw_hdmi_add_output_bus_fmt(output_fmts, &i,
-						   MEDIA_BUS_FMT_YUV16_1X48,
-						   info, mode);
-
-		dw_hdmi_add_output_bus_fmt(output_fmts, &i,
-					   MEDIA_BUS_FMT_RGB161616_1X48,
-					   info, mode);
-	}
-
-	if (max_bpc >= 12 && info->bpc >= 12) {
-		if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422))
-			dw_hdmi_add_output_bus_fmt(output_fmts, &i,
-						   MEDIA_BUS_FMT_UYVY12_1X24,
-						   info, mode);
-
-		if ((info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444)) &&
-		    (info->edid_hdmi_ycbcr444_dc_modes & DRM_EDID_HDMI_DC_36))
-			dw_hdmi_add_output_bus_fmt(output_fmts, &i,
-						   MEDIA_BUS_FMT_YUV12_1X36,
-						   info, mode);
-
-		dw_hdmi_add_output_bus_fmt(output_fmts, &i,
-					   MEDIA_BUS_FMT_RGB121212_1X36,
-					   info, mode);
-	}
-
-	if (max_bpc >= 10 && info->bpc >= 10) {
-		if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422))
-			dw_hdmi_add_output_bus_fmt(output_fmts, &i,
-						   MEDIA_BUS_FMT_UYVY10_1X20,
-						   info, mode);
-
-		if ((info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444)) &&
-		    (info->edid_hdmi_ycbcr444_dc_modes & DRM_EDID_HDMI_DC_30))
-			dw_hdmi_add_output_bus_fmt(output_fmts, &i,
-						   MEDIA_BUS_FMT_YUV10_1X30,
-						   info, mode);
-
-		dw_hdmi_add_output_bus_fmt(output_fmts, &i,
-					   MEDIA_BUS_FMT_RGB101010_1X30,
-					   info, mode);
-	}
-
-	if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422))
-		dw_hdmi_add_output_bus_fmt(output_fmts, &i,
-					   MEDIA_BUS_FMT_UYVY8_1X16,
-					   info, mode);
-
-	if (info->color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444))
-		dw_hdmi_add_output_bus_fmt(output_fmts, &i,
-					   MEDIA_BUS_FMT_YUV8_1X24,
-					   info, mode);
-
-yuv420:
 	if (yuv420)
 		dw_hdmi_add_yuv420_output_bus_fmts(output_fmts, &i, max_bpc,
-						   info, mode);
+						   info, mode, true);
+
+	if (!yuv420_only)
+		dw_hdmi_add_444_output_bus_fmts(output_fmts, &i, max_bpc,
+						info, mode, false);
+
+	if (yuv420)
+		dw_hdmi_add_yuv420_output_bus_fmts(output_fmts, &i, max_bpc,
+						   info, mode, false);
 
 	/* Nothing fits the sink's TMDS limit: keep the 8bit default */
 	if (!i)
