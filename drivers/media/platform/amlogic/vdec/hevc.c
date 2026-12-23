@@ -195,6 +195,7 @@ struct aml_hevc_ctx {
 	bool ucode_loaded;
 	bool started;
 	bool mmu_logged;
+	bool dw_copy_logged;
 	int rounds;
 	bool have_picture;
 	bool finished;
@@ -1209,6 +1210,19 @@ static void h265_config_sao(struct aml_hevc_ctx *h)
 	wr(hw, HEVC_SAO_CTRL0, v2);
 }
 
+/*
+ * Can the double write of a @w x @ht picture go straight into the CAPTURE
+ * buffer?  It writes @ht luma rows from the buffer start and the chroma
+ * plane at the format's height, so the picture must not be taller (or
+ * wider) than the format.
+ */
+static bool h265_dw_fits(struct aml_hevc_ctx *h, u32 w, u32 ht)
+{
+	struct v4l2_pix_format_mplane *pf = &h->v4l2_ctx->pix_fmt[AML_FMT_DST];
+
+	return w <= pf->width && ht <= pf->height;
+}
+
 /* sps_max_dec_pic_buffering_minus1 of the highest sub-layer, from the SPS control */
 static int h265_sps_dpb_minus1(struct aml_hevc_ctx *h)
 {
@@ -1370,6 +1384,16 @@ static int h265_slice_header(struct aml_hevc_ctx *h)
 		h->nslots = clamp_t(int, max_t(int, p[P_SPS_MAX_DEC_PIC_BUFFERING_MINUS1_0],
 					       h265_sps_dpb_minus1(h)) + 3,
 				    4, H265_SLOTS);
+		if (h->dw_target_y && !h265_dw_fits(h, h->pic_w, h->pic_h)) {
+			if (!h->dw_copy_logged)
+				dev_info(hw->dev,
+					 "hevc: %ux%u picture, %ux%u capture format: copying\n",
+					 h->pic_w, h->pic_h,
+					 h->v4l2_ctx->pix_fmt[AML_FMT_DST].width,
+					 h->v4l2_ctx->pix_fmt[AML_FMT_DST].height);
+			h->dw_copy_logged = true;
+			h->dw_target_y = 0;
+		}
 		ret = h265_alloc_pics(h);
 		if (ret)
 			return ret;
@@ -1532,7 +1556,7 @@ static void h265_copy_out(struct aml_hevc_ctx *h)
 	struct vb2_v4l2_buffer *dst = v4l2_m2m_next_dst_buf(ctx->m2m_ctx);
 	struct h265_pic *pic;
 	struct vb2_buffer *vb;
-	u32 stride, dst_h, row, w, ht;
+	u32 stride, dst_h, row, w, ht, sw, sh;
 	u8 *y, *c;
 	const u8 *src;
 
@@ -1548,8 +1572,11 @@ static void h265_copy_out(struct aml_hevc_ctx *h)
 		if (!src)
 			return;
 		dma_sync_single_for_cpu(h->hw->dev, pic->dw_p, h->dw_size, DMA_FROM_DEVICE);
-		w = pic->width;
-		ht = pic->height;
+		/* The source is pic->width x pic->height; copy what fits. */
+		sw = pic->width;
+		sh = pic->height;
+		w = min(sw, stride);
+		ht = min(sh, dst_h);
 		y = vb2_plane_vaddr(vb, 0);
 		if (!y)
 			return;
@@ -1557,9 +1584,9 @@ static void h265_copy_out(struct aml_hevc_ctx *h)
 		if (!c)
 			return;
 		for (row = 0; row < ht; row++)
-			memcpy(y + (size_t)row * stride, src + (size_t)row * w, w);
+			memcpy(y + (size_t)row * stride, src + (size_t)row * sw, w);
 		for (row = 0; row < ht / 2; row++)
-			memcpy(c + (size_t)row * stride, src + (size_t)(ht + row) * w, w);
+			memcpy(c + (size_t)row * stride, src + (size_t)(sh + row) * sw, w);
 		aml_vdec_dst_cpu_written(h->hw->dev, vb);
 	}
 	if (vb->num_planes >= 2) {
@@ -1877,10 +1904,8 @@ int aml_hevc_dec_run(void *priv)
 	aml_vp9_reset_core(hw);
 	h265_prot_init(h);
 	h265_set_dw_target(h);
-	if (h->dw_target_y && (size_t)h->alloc_w * h->alloc_h * 3 / 2 > h->dw_target_size &&
-	    h->alloc_w) {
+	if (h->alloc_w && !h265_dw_fits(h, h->alloc_w, h->alloc_h))
 		h->dw_target_y = 0;	/* stream outgrew the capture buffer */
-	}
 
 	data = vb2_plane_vaddr(vb, 0);
 	len = vb2_get_plane_payload(vb, 0);

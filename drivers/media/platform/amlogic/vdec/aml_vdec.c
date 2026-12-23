@@ -445,10 +445,23 @@ static int vidioc_vdec_enum_framesizes(struct file *file, void *priv,
 	return 0;
 }
 
-/* Height alignment of the decoded picture in a CAPTURE buffer. */
+/*
+ * Height alignment of the decoded picture in a CAPTURE buffer.  The
+ * double-write unit of the HEVC core writes the picture at its own height,
+ * with the chroma plane wherever it is pointed, so the buffer can be as
+ * tall as the picture.  A client then finds the chroma plane where a
+ * buffer of the picture's height has it, and need not copy the picture
+ * out.  The canvas-based VDEC_1 paths write in macroblock rows and keep
+ * the full alignment.
+ */
 static u32 vdec_cap_height_align(struct aml_vdec_ctx *ctx)
 {
-	return ctx->dev->pvdec_data->dec_fmt->align;
+	switch (ctx->dec_fmt[AML_FMT_SRC].codec_type) {
+	case CODEC_TYPE_HEVC:
+		return 2;
+	default:
+		return ctx->dev->pvdec_data->dec_fmt->align;
+	}
 }
 
 static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
