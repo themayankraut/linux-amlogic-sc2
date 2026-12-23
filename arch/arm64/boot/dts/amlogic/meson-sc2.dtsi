@@ -199,7 +199,7 @@
 
 	firmware {
 		optee {
-			compatible = "linaro,optee-tz";
+			compatible = "amlogic,sc2-optee", "linaro,optee-tz";
 			method = "smc";
 		};
 
