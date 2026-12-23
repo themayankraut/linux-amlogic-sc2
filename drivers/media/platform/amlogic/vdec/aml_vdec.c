@@ -760,6 +760,43 @@ static int vidioc_vdec_g_selection(struct file *file, void *priv,
 	return 0;
 }
 
+/*
+ * Allocate cacheable CAPTURE buffers whether or not the client asks for
+ * them with V4L2_MEMORY_FLAG_NON_COHERENT.  Coherent memory is mapped
+ * uncached, and a client that reads decoded pictures with the CPU -
+ * GStreamer writing them to a file, or copying them out to crop them -
+ * reads them at a fraction of the speed.  The decoder writes these buffers
+ * by DMA: vb2 cleans them when they are queued and invalidates them when
+ * they are done, before the client sees them, and the paths that write
+ * them with the CPU clean them first.  An exported DMABUF syncs through
+ * the CPU access ioctls.  Setting the flag in the request, rather than
+ * behind vb2's back, keeps REQBUFS and CREATE_BUFS consistent and shows
+ * the client what it got.
+ */
+static void vdec_default_cacheable(u32 type, u32 memory, u32 *flags)
+{
+	if (V4L2_TYPE_IS_CAPTURE(type) && memory == V4L2_MEMORY_MMAP)
+		*flags |= V4L2_MEMORY_FLAG_NON_COHERENT;
+}
+
+static int vidioc_vdec_reqbufs(struct file *file, void *priv,
+			       struct v4l2_requestbuffers *rb)
+{
+	u32 flags = rb->flags;
+
+	vdec_default_cacheable(rb->type, rb->memory, &flags);
+	rb->flags = flags;
+	return v4l2_m2m_ioctl_reqbufs(file, priv, rb);
+}
+
+static int vidioc_vdec_create_bufs(struct file *file, void *priv,
+				   struct v4l2_create_buffers *create)
+{
+	vdec_default_cacheable(create->format.type, create->memory,
+			       &create->flags);
+	return v4l2_m2m_ioctl_create_bufs(file, priv, create);
+}
+
 static int vidioc_vdec_enum_fmt_out_mplane(struct file *file,
 					   void *priv, struct v4l2_fmtdesc *f)
 {
@@ -791,12 +828,12 @@ const struct v4l2_ioctl_ops aml_vdec_ioctl_ops = {
 	.vidioc_s_fmt_vid_out_mplane = vidioc_vdec_s_fmt_out_mplane,
 	.vidioc_g_fmt_vid_out_mplane = vidioc_vdec_g_fmt_out_mplane,
 
-	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
+	.vidioc_reqbufs = vidioc_vdec_reqbufs,
 	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
 	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
 	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
 	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
-	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
+	.vidioc_create_bufs = vidioc_vdec_create_bufs,
 
 	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
 
@@ -1015,8 +1052,9 @@ int aml_vdec_queue_init(void *priv, struct vb2_queue *src_vq,
 	/*
 	 * Cacheable capture buffers: a coherent allocation is mapped uncached
 	 * into userspace, and reading a decoded frame back (vaGetImage, ffmpeg
-	 * hwdownload) then crawls.  A client asks for cacheable buffers with
-	 * V4L2_MEMORY_FLAG_NON_COHERENT; vb2 cleans/invalidates around each job.
+	 * hwdownload) then crawls.  REQBUFS and CREATE_BUFS ask for them by
+	 * default (vdec_default_cacheable()); vb2 cleans/invalidates around
+	 * each job.
 	 */
 	dst_vq->allow_cache_hints = 1;
 	ret = vb2_queue_init(dst_vq);
