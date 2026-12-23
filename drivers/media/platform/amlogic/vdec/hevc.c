@@ -634,7 +634,12 @@ static int h265_feed(struct aml_hevc_ctx *h, const void *hdr, size_t hdr_len,
 	if (hdr_len)
 		memcpy(h->stream_v, hdr, hdr_len);
 	memcpy(h->stream_v + hdr_len, data, data_len);
-	memset(h->stream_v + size, 0, h->stream_size - size);
+	/*
+	 * Only the padding up to the write pointer is ever read; clearing the
+	 * rest of a buffer that grew for a large picture costs an uncached
+	 * memset per access unit for nothing.
+	 */
+	memset(h->stream_v + size, 0, H265_PADDING_SIZE);
 	h->payload = size;
 
 	wr(hw, HEVC_STREAM_START_ADDR, h->stream_p);
