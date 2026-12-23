@@ -1860,6 +1860,14 @@ static void hdmi_config_AVI(struct dw_hdmi *hdmi,
 	}
 
 	/*
+	 * A colorimetry set through the Colorspace property, such as BT.2020
+	 * for HDR, replaces the default one. The client renders for it.
+	 */
+	if (connector->colorspace_property && connector->state &&
+	    connector->state->colorspace != DRM_MODE_COLORIMETRY_DEFAULT)
+		drm_hdmi_avi_infoframe_colorimetry(&frame, connector->state);
+
+	/*
 	 * The Designware IP uses a different byte format from standard
 	 * AVI info frames, though generally the bits are in the correct
 	 * bytes.
