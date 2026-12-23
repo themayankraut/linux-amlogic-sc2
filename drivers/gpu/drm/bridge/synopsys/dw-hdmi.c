@@ -69,6 +69,23 @@ static const u16 csc_coeff_rgb_out_eitu709[3][4] = {
 	{ 0x2000, 0x0000, 0x3b61, 0x7e25 }
 };
 
+/*
+ * Limited range YCbCr to full range RGB (for the IT/PC formats that the AVI
+ * InfoFrame announces as full range). The coefficients exceed 2.0, so these
+ * tables are used with CSC scale 2 (coefficients /4096, offsets in 8-bit units).
+ */
+static const u16 csc_coeff_rgb_full_out_eitu601[3][4] = {
+	{ 0x12a1, 0x72fe, 0x79bb, 0x0088 },
+	{ 0x12a1, 0x1989, 0x0000, 0x7f21 },
+	{ 0x12a1, 0x0000, 0x2047, 0x7eeb }
+};
+
+static const u16 csc_coeff_rgb_full_out_eitu709[3][4] = {
+	{ 0x12a1, 0x7779, 0x7c97, 0x004d },
+	{ 0x12a1, 0x1caf, 0x0000, 0x7f08 },
+	{ 0x12a1, 0x0000, 0x21cc, 0x7edf }
+};
+
 static const u16 csc_coeff_rgb_in_eitu601[3][4] = {
 	{ 0x2591, 0x1322, 0x074b, 0x0000 },
 	{ 0x6535, 0x2000, 0x7acc, 0x0200 },
@@ -1133,7 +1150,14 @@ static void dw_hdmi_update_csc_coeffs(struct dw_hdmi *hdmi)
 	is_input_rgb = hdmi_bus_fmt_is_rgb(hdmi->hdmi_data.enc_in_bus_format);
 	is_output_rgb = hdmi_bus_fmt_is_rgb(hdmi->hdmi_data.enc_out_bus_format);
 
-	if (!is_input_rgb && is_output_rgb) {
+	if (!is_input_rgb && is_output_rgb &&
+	    !hdmi->hdmi_data.rgb_limited_range) {
+		if (hdmi->hdmi_data.enc_out_encoding == V4L2_YCBCR_ENC_601)
+			csc_coeff = &csc_coeff_rgb_full_out_eitu601;
+		else
+			csc_coeff = &csc_coeff_rgb_full_out_eitu709;
+		csc_scale = 2;
+	} else if (!is_input_rgb && is_output_rgb) {
 		if (hdmi->hdmi_data.enc_out_encoding == V4L2_YCBCR_ENC_601)
 			csc_coeff = &csc_coeff_rgb_out_eitu601;
 		else
