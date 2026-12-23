@@ -8,6 +8,8 @@
 
 #include <sound/hdmi-codec.h>
 
+struct hdmi_spd_infoframe;
+
 struct drm_display_info;
 struct drm_display_mode;
 struct drm_encoder;
@@ -201,6 +203,8 @@ void dw_hdmi_audio_enable(struct dw_hdmi *hdmi);
 void dw_hdmi_audio_disable(struct dw_hdmi *hdmi);
 void dw_hdmi_set_high_tmds_clock_ratio(struct dw_hdmi *hdmi,
 				       const struct drm_display_info *display);
+void dw_hdmi_set_spd_infoframe(struct dw_hdmi *hdmi,
+			       const struct hdmi_spd_infoframe *frame);
 
 /* PHY configuration */
 void dw_hdmi_phy_i2c_set_addr(struct dw_hdmi *hdmi, u8 address);

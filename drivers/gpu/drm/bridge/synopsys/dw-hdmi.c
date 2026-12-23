@@ -213,6 +213,9 @@ struct dw_hdmi {
 	hdmi_codec_plugged_cb plugged_cb;
 	struct device *codec_dev;
 	enum drm_connector_status last_connector_result;
+
+	struct hdmi_spd_infoframe spd;	/* mutex-protected SPD InfoFrame */
+	bool spd_enabled;		/* mutex-protected, send the SPD */
 };
 
 const struct dw_hdmi_plat_data *dw_hdmi_to_plat_data(struct dw_hdmi *hdmi)
@@ -2023,6 +2026,59 @@ static void hdmi_config_drm_infoframe(struct dw_hdmi *hdmi,
 		  HDMI_FC_PACKET_TX_EN_DRM_MASK, HDMI_FC_PACKET_TX_EN);
 }
 
+static void hdmi_config_spd_infoframe(struct dw_hdmi *hdmi)
+{
+	const struct hdmi_spd_infoframe *frame = &hdmi->spd;
+	int i;
+
+	hdmi_mask_writeb(hdmi, 0, HDMI_FC_DATAUTO0, HDMI_FC_DATAUTO0_SPD_OFFSET,
+			 HDMI_FC_DATAUTO0_SPD_MASK);
+
+	if (!hdmi->spd_enabled)
+		return;
+
+	/* The frame composer adds the header and the checksum */
+	for (i = 0; i < ARRAY_SIZE(frame->vendor); i++)
+		hdmi_writeb(hdmi, frame->vendor[i], HDMI_FC_SPDVENDORNAME0 + i);
+	for (i = 0; i < ARRAY_SIZE(frame->product); i++)
+		hdmi_writeb(hdmi, frame->product[i], HDMI_FC_SDPPRODUCTNAME0 + i);
+	hdmi_writeb(hdmi, frame->sdi, HDMI_FC_SPDDEVICEINF);
+
+	/* Same scheduling as the vendor-specific InfoFrame: once per frame */
+	hdmi_writeb(hdmi, 1, HDMI_FC_DATAUTO1);
+	hdmi_writeb(hdmi, 0x11, HDMI_FC_DATAUTO2);
+
+	hdmi_mask_writeb(hdmi, 1, HDMI_FC_DATAUTO0, HDMI_FC_DATAUTO0_SPD_OFFSET,
+			 HDMI_FC_DATAUTO0_SPD_MASK);
+	hdmi_modb(hdmi, HDMI_FC_PACKET_TX_EN_AUT_ENABLE,
+		  HDMI_FC_PACKET_TX_EN_AUT_MASK, HDMI_FC_PACKET_TX_EN);
+}
+
+/**
+ * dw_hdmi_set_spd_infoframe() - Set the SPD InfoFrame
+ * @hdmi: the dw_hdmi instance
+ * @frame: the frame to send once per video frame, or NULL to stop sending
+ *
+ * The frame is kept across mode sets and sent to HDMI sinks only. Glue
+ * drivers use it for SPD based signalling such as FreeSync over HDMI,
+ * which puts its data in the vendor name bytes.
+ */
+void dw_hdmi_set_spd_infoframe(struct dw_hdmi *hdmi,
+			       const struct hdmi_spd_infoframe *frame)
+{
+	mutex_lock(&hdmi->mutex);
+
+	hdmi->spd_enabled = !!frame;
+	if (frame)
+		hdmi->spd = *frame;
+
+	if (hdmi->bridge_is_on && hdmi->sink_is_hdmi)
+		hdmi_config_spd_infoframe(hdmi);
+
+	mutex_unlock(&hdmi->mutex);
+}
+EXPORT_SYMBOL_GPL(dw_hdmi_set_spd_infoframe);
+
 static void hdmi_av_composer(struct dw_hdmi *hdmi,
 			     const struct drm_display_info *display,
 			     const struct drm_display_mode *mode)
@@ -2361,6 +2417,7 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 		hdmi_config_AVI(hdmi, connector, mode);
 		hdmi_config_vendor_specific_infoframe(hdmi, connector, mode);
 		hdmi_config_drm_infoframe(hdmi, connector);
+		hdmi_config_spd_infoframe(hdmi);
 	} else {
 		dev_dbg(hdmi->dev, "%s DVI mode\n", __func__);
 	}
