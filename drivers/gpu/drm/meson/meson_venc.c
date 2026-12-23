@@ -816,6 +816,96 @@ static union meson_hdmi_venc_mode meson_hdmi_encp_mode_2160p30 = {
 	},
 };
 
+/* 4096x2160p24 (VIC 98): the 3840x2160p24 timings, 256 more pixels */
+static union meson_hdmi_venc_mode meson_hdmi_encp_mode_4096p24 = {
+	.encp = {
+		.dvi_settings = 0x1,
+		.video_mode = 0x4040,
+		.video_mode_adv = 0x8,
+		/* video_sync_mode */
+		/* video_yc_dly */
+		/* video_rgb_ctrl */
+		.video_filt_ctrl = 0x1000,
+		.video_filt_ctrl_present = true,
+		/* video_ofld_voav_ofst */
+		.yfp1_htime = 140,
+		.yfp2_htime = 140 + 3840 + 256,
+		.max_pxcnt = 4096 + 1404 - 1,
+		.hspuls_begin = 2156 + 1920,
+		.hspuls_end = 44,
+		.hspuls_switch = 44,
+		.vspuls_begin = 140,
+		.vspuls_end = 2059 + 1920,
+		.vspuls_bline = 0,
+		.vspuls_eline = 4,
+		.havon_begin = 148,
+		.havon_end = 3987 + 256,
+		.vavon_bline = 89,
+		.vavon_eline = 2248,
+		/* eqpuls_begin */
+		/* eqpuls_end */
+		/* eqpuls_bline */
+		/* eqpuls_eline */
+		.hso_begin = 44,
+		.hso_end = 2156 + 1920 + 256,
+		.vso_begin = 2100 + 1920 + 256,
+		.vso_end = 2164 + 1920 + 256,
+		.vso_bline = 51,
+		.vso_eline = 53,
+		.vso_eline_present = true,
+		/* sy_val */
+		/* sy2_val */
+		.max_lncnt = 2249,
+	},
+};
+
+/*
+ * 4096x2160p25/p50 (VIC 99, 101) and p30/p60 (VIC 100, 102), the Amlogic
+ * SMPTE settings: active video from the end of the sync and back porch
+ * (88 + 128 pixels, 10 + 72 lines).
+ */
+static union meson_hdmi_venc_mode meson_hdmi_encp_mode_4096p25 = {
+	.encp = {
+		.dvi_settings = 0x1,
+		.video_mode = 0x4040,
+		.video_mode_adv = 0x18,
+		.max_pxcnt = 4096 + 1184 - 1,
+		.havon_begin = 216,
+		.havon_end = 216 + 4096 - 1,
+		.vavon_bline = 82,
+		.vavon_eline = 82 + 2160 - 1,
+		.hso_begin = 0,
+		.hso_end = 88,
+		.vso_begin = 30,
+		.vso_end = 50,
+		.vso_bline = 0,
+		.vso_eline = 10,
+		.vso_eline_present = true,
+		.max_lncnt = 2249,
+	},
+};
+
+static union meson_hdmi_venc_mode meson_hdmi_encp_mode_4096p30 = {
+	.encp = {
+		.dvi_settings = 0x1,
+		.video_mode = 0x4040,
+		.video_mode_adv = 0x18,
+		.max_pxcnt = 4096 + 304 - 1,
+		.havon_begin = 216,
+		.havon_end = 216 + 4096 - 1,
+		.vavon_bline = 82,
+		.vavon_eline = 82 + 2160 - 1,
+		.hso_begin = 0,
+		.hso_end = 88,
+		.vso_begin = 30,
+		.vso_end = 50,
+		.vso_bline = 0,
+		.vso_eline = 10,
+		.vso_eline_present = true,
+		.max_lncnt = 2249,
+	},
+};
+
 static struct meson_hdmi_venc_vic_mode {
 	unsigned int vic;
 	union meson_hdmi_venc_mode *mode;
@@ -845,6 +935,11 @@ static struct meson_hdmi_venc_vic_mode {
 	{ 95, &meson_hdmi_encp_mode_2160p30 },
 	{ 96, &meson_hdmi_encp_mode_2160p25 },
 	{ 97, &meson_hdmi_encp_mode_2160p30 },
+	{ 98, &meson_hdmi_encp_mode_4096p24 },
+	{ 99, &meson_hdmi_encp_mode_4096p25 },
+	{ 100, &meson_hdmi_encp_mode_4096p30 },
+	{ 101, &meson_hdmi_encp_mode_4096p25 },
+	{ 102, &meson_hdmi_encp_mode_4096p30 },
 	{ 0, NULL}, /* sentinel */
 };
 
