@@ -751,6 +751,13 @@
 				#phy-cells = <0>;
 			};
 
+			crypto: crypto@440400 {
+				compatible = "amlogic,sc2-crypto";
+				reg = <0x0 0x440400 0x0 0x48>;
+				interrupts = <GIC_SPI 24 IRQ_TYPE_EDGE_RISING>;
+				clocks = <&clkc_periphs CLKID_SYS>;
+			};
+
 			hwrng: rng@440788 {
 				compatible = "amlogic,meson-sc2-rng", "amlogic,meson-s4-rng";
 				reg = <0x0 0x440788 0x0 0x0c>;
