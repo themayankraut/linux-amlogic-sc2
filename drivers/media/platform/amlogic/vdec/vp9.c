@@ -1881,7 +1881,8 @@ int aml_vp9_dec_run(void *priv)
 		 * still be running - VP9 and AV1 share it - and loading over a
 		 * running microcode leaves the core timing out every frame.
 		 */
-		ret = hevc_load_fw(hw, CODEC_TYPE_VP9, VP9_FW_FORMAT_MMU, VP9_FW_CORE_HEVC, "vp9");
+		ret = hevc_load_fw(hw, CODEC_TYPE_VP9, VP9_FW_FORMAT_MMU,
+				   VP9_FW_CORE_HEVC, false, "vp9");
 		if (ret) {
 			hvdec_disable(hw);
 			return ret;

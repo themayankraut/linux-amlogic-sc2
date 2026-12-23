@@ -105,7 +105,13 @@
 #define H265_P_SLICE			1
 #define H265_I_SLICE			2
 
-#define H265_FW_FORMAT_MMU		17	/* VIDEO_DEC_HEVC_MMU */
+/*
+ * The SC2 and S4 Android microcode package has no plain HEVC MMU build
+ * (VIDEO_DEC_HEVC_MMU, 17): secure world refuses it.  What it carries is the
+ * MMU build with swapped-in sections, VIDEO_DEC_HEVC_MMU_SWAP, tagged '265S',
+ * which has to be loaded with the swap flag set.
+ */
+#define H265_FW_FORMAT_MMU_SWAP		0x32363553	/* '2' '6' '5' 'S' */
 #define H265_FW_CORE_HEVC		2
 
 int aml_hevc_init(void *priv);

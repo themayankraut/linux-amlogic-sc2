@@ -187,7 +187,7 @@ int hvdec_enable(struct aml_vdec_hw *hw);
 int hvdec_disable(struct aml_vdec_hw *hw);
 int hvdec_switch_codec(struct aml_vdec_hw *hw, int codec);
 int hevc_load_fw(struct aml_vdec_hw *hw, int codec, u32 format, u32 core,
-		 const char *name);
+		 bool swap, const char *name);
 void dos_enable(struct aml_vdec_hw *hw);
 void dos_enable_hevc(struct aml_vdec_hw *hw);
 void aml_start_vdec_hw(struct aml_vdec_hw *hw);

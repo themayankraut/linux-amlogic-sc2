@@ -461,7 +461,7 @@ int hvdec_switch_codec(struct aml_vdec_hw *hw, int codec)
  * until hvdec_switch_codec() cycles the memories.
  */
 int hevc_load_fw(struct aml_vdec_hw *hw, int codec, u32 format, u32 core,
-		 const char *name)
+		 bool swap, const char *name)
 {
 	int ret, sm_ret = 0;
 
@@ -479,7 +479,7 @@ int hevc_load_fw(struct aml_vdec_hw *hw, int codec, u32 format, u32 core,
 	regmap_write(hw->map[DOS_BUS], DOS_SW_RESET3, 0);
 
 	ret = meson_sm_call(hw->sec_fw, SM_LOAD_VIDEO_FW, &sm_ret, format, core,
-			    0, 0, 0);
+			    swap, 0, 0);
 	if (ret < 0 || sm_ret) {
 		dev_err(hw->dev, "%s: microcode load failed %d/%d\n", name, ret,
 			sm_ret);

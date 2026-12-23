@@ -1775,8 +1775,8 @@ int aml_hevc_dec_run(void *priv)
 
 	if (!h->ucode_loaded) {
 		hvdec_switch_codec(hw, CODEC_TYPE_HEVC);
-		ret = hevc_load_fw(hw, CODEC_TYPE_HEVC, H265_FW_FORMAT_MMU,
-				   H265_FW_CORE_HEVC, "hevc");
+		ret = hevc_load_fw(hw, CODEC_TYPE_HEVC, H265_FW_FORMAT_MMU_SWAP,
+				   H265_FW_CORE_HEVC, true, "hevc");
 		if (ret)
 			return ret;
 		h->ucode_loaded = true;
