@@ -718,6 +718,27 @@ static bool meson_hdmi_pll_find_params(struct meson_drm *priv,
 	return false;
 }
 
+/*
+ * The SC2 HDMI PLL DCO covers 3.0 - 5.952 GHz in fine fractional steps and is
+ * followed by two power-of-two dividers (/1 to /8 each) in front of the PHY.
+ */
+static enum drm_mode_status
+meson_vclk_sc2_phy_supported_freq(unsigned long long phy,
+				  unsigned long long max_phy)
+{
+	unsigned int shift;
+
+	if (phy > max_phy)
+		return MODE_CLOCK_HIGH;
+
+	for (shift = 0; shift <= 6; shift++)
+		if ((phy << shift) >= 3000000000ULL &&
+		    (phy << shift) <= 5952000000ULL)
+			return MODE_OK;
+
+	return MODE_CLOCK_LOW;
+}
+
 /* pll_freq is the frequency after the OD dividers */
 enum drm_mode_status
 meson_vclk_dmt_supported_freq(struct meson_drm *priv, unsigned long long freq)
@@ -727,26 +748,14 @@ meson_vclk_dmt_supported_freq(struct meson_drm *priv, unsigned long long freq)
 	/*
 	 * SC2 sets the video clocks through the clock framework. Do not ask
 	 * the framework here: while a mode is shown its rates are locked and
-	 * it would only report the current rate. The HDMI PLL DCO covers
-	 * 3.0 - 5.952 GHz in fine fractional steps and is followed by two
-	 * power-of-two dividers (/1 to /8 each), so a TMDS rate up to the
-	 * HDMI 1.4 limit (340 MHz, no scrambling) works when one of those
-	 * divisions puts the DCO in range.
+	 * it would only report the current rate. A TMDS rate up to the
+	 * HDMI 1.4 limit (340 MHz, no scrambling) works when one of the PLL
+	 * divisions puts the DCO in range. With deep colour, @freq is the
+	 * TMDS rate rather than the pixel clock.
 	 */
-	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
-		unsigned long long phy = freq * 10;
-		unsigned int shift;
-
-		if (phy > 3400000000ULL)
-			return MODE_CLOCK_HIGH;
-
-		for (shift = 0; shift <= 6; shift++)
-			if ((phy << shift) >= 3000000000ULL &&
-			    (phy << shift) <= 5952000000ULL)
-				return MODE_OK;
-
-		return MODE_CLOCK_LOW;
-	}
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+		return meson_vclk_sc2_phy_supported_freq(freq * 10,
+							 3400000000ULL);
 
 	/* In DMT mode, path after PLL is always /10 */
 	freq *= 10;
@@ -827,9 +836,31 @@ static bool meson_vclk_freqs_are_matching_param(unsigned int idx,
 enum drm_mode_status
 meson_vclk_vic_supported_freq(struct meson_drm *priv,
 			      unsigned long long phy_freq,
-			      unsigned long long vclk_freq)
+			      unsigned long long vclk_freq, unsigned int bpc)
 {
+	enum drm_mode_status status;
 	int i;
+
+	/*
+	 * SC2 10-bit: the PHY runs 1.25 times faster and the PLL is divided
+	 * by 6.25 instead of 5 in front of the video clock divider (see
+	 * meson_vclk_setup_ccf()), so the video clocks are those of the 8-bit
+	 * mode. The PHY rate must stay within HDMI 2.0 and the PLL range.
+	 */
+	if (bpc != 8) {
+		if (bpc != 10 ||
+		    !meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+			return MODE_BAD;
+
+		status = meson_vclk_vic_supported_freq(priv,
+						       DIV_ROUND_CLOSEST_ULL(phy_freq * 8, 10),
+						       vclk_freq, 8);
+		if (status != MODE_OK)
+			return status;
+
+		return meson_vclk_sc2_phy_supported_freq(phy_freq,
+							 5940000000ULL);
+	}
 
 	DRM_DEBUG_DRIVER("phy_freq = %lluHz vclk_freq = %lluHz\n",
 			 phy_freq, vclk_freq);
@@ -1078,7 +1109,7 @@ static void meson_vclk_set(struct meson_drm *priv,
 static void meson_vclk_setup_ccf(struct meson_drm *priv, unsigned int target,
 				 unsigned long long phy_freq,
 				 unsigned long long venc_freq,
-				 unsigned long long hdmi_freq)
+				 unsigned long long hdmi_freq, unsigned int bpc)
 {
 	struct device *dev = priv->dev;
 	int ret;
@@ -1106,11 +1137,14 @@ static void meson_vclk_setup_ccf(struct meson_drm *priv, unsigned int target,
 	/*
 	 * Like Amlogic, always divide the PLL by 5 in front of the video clock
 	 * divider: feeding it the full PLL rate works at 1.485 GHz but not at
-	 * 2.97 GHz (1080p120).
+	 * 2.97 GHz (1080p120). With 10-bit, the PHY runs 1.25 times faster and
+	 * the PLL is divided by 6.25 to keep the video clocks of the 8-bit
+	 * mode (for 1080p60: 1.85625 GHz / 6.25 = 297 MHz).
 	 */
 	if (priv->vid_pll_div_clk) {
 		ret = clk_set_rate_exclusive(priv->vid_pll_div_clk,
-					     DIV_ROUND_CLOSEST_ULL(phy_freq, 5));
+					     DIV_ROUND_CLOSEST_ULL(phy_freq * 8,
+								   5 * bpc));
 		if (ret) {
 			dev_err(dev, "Failed to set the video PLL divider: %d\n",
 				ret);
@@ -1148,7 +1182,7 @@ static void meson_vclk_setup_ccf(struct meson_drm *priv, unsigned int target,
 void meson_vclk_setup(struct meson_drm *priv, unsigned int target,
 		      unsigned long long phy_freq, unsigned long long vclk_freq,
 		      unsigned long long venc_freq, unsigned long long dac_freq,
-		      bool hdmi_use_enci)
+		      bool hdmi_use_enci, unsigned int bpc)
 {
 	bool vic_alternate_clock = false;
 	unsigned long long freq;
@@ -1157,7 +1191,7 @@ void meson_vclk_setup(struct meson_drm *priv, unsigned int target,
 
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
 		meson_vclk_setup_ccf(priv, target, phy_freq, venc_freq,
-				     dac_freq);
+				     dac_freq, bpc);
 		return;
 	}
 

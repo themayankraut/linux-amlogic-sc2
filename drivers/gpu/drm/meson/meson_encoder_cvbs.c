@@ -170,7 +170,7 @@ static void meson_encoder_cvbs_atomic_enable(struct drm_bridge *bridge,
 	meson_vclk_setup(priv, MESON_VCLK_TARGET_CVBS,
 			 MESON_VCLK_CVBS, MESON_VCLK_CVBS,
 			 MESON_VCLK_CVBS, MESON_VCLK_CVBS,
-			 true);
+			 true, 8);
 
 	/* VDAC0 source is not from ATV */
 	writel_bits_relaxed(VENC_VDAC_SEL_ATV_DMD, 0,

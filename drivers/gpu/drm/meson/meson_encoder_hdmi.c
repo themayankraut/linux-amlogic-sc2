@@ -45,12 +45,122 @@ struct meson_encoder_hdmi {
 	unsigned long output_bus_fmt;
 	struct cec_notifier *cec_notifier;
 	struct drm_connector_funcs connector_funcs;
+	struct drm_connector_state *
+		(*connector_create_state)(struct drm_connector *connector);
 	struct drm_connector_helper_funcs connector_helper_funcs;
 	int (*connector_atomic_check)(struct drm_connector *connector,
 				      struct drm_atomic_commit *state);
 	struct delayed_work edid_retry_work;
 	unsigned int edid_retries;
+	u32 dith_cntl;
+	bool dith_cntl_changed;
 };
+
+/* Video clocks for a mode: see meson_vclk_setup() */
+struct meson_encoder_hdmi_freqs {
+	unsigned long long phy;
+	unsigned long long vclk;
+	unsigned long long venc;
+	unsigned long long hdmi;
+};
+
+static bool meson_encoder_hdmi_bus_fmt_is_420(u32 bus_fmt)
+{
+	return bus_fmt == MEDIA_BUS_FMT_UYYVYY8_0_5X24 ||
+	       bus_fmt == MEDIA_BUS_FMT_UYYVYY10_0_5X30;
+}
+
+/*
+ * Colour depth that sets the TMDS rate for a bus format: 10-bit RGB, 4:4:4
+ * and 4:2:0 run 1.25 times faster than 8-bit, YCbCr 4:2:2 is always sent in
+ * a 12-bit container at the 8-bit rate.
+ */
+static unsigned int meson_encoder_hdmi_bus_fmt_bpc(u32 bus_fmt)
+{
+	switch (bus_fmt) {
+	case MEDIA_BUS_FMT_RGB101010_1X30:
+	case MEDIA_BUS_FMT_YUV10_1X30:
+	case MEDIA_BUS_FMT_UYYVYY10_0_5X30:
+		return 10;
+	default:
+		return 8;
+	}
+}
+
+static void meson_encoder_hdmi_get_freqs(const struct drm_display_mode *mode,
+					 int vic, bool yuv420, unsigned int bpc,
+					 struct meson_encoder_hdmi_freqs *freqs)
+{
+	freqs->vclk = mode->clock * 1000ULL;
+
+	/* For 420, pixel clock is half unlike venc clock */
+	if (yuv420)
+		freqs->vclk /= 2;
+
+	/* TMDS clock is pixel_clock * 10, 1.25 times more for 10-bit */
+	freqs->phy = freqs->vclk * 10 * bpc / 8;
+
+	if (!vic) {
+		freqs->venc = freqs->vclk;
+		freqs->hdmi = freqs->vclk;
+		return;
+	}
+
+	/* 480i/576i needs global pixel doubling */
+	if (mode->flags & DRM_MODE_FLAG_DBLCLK)
+		freqs->vclk *= 2;
+
+	freqs->venc = freqs->vclk;
+	freqs->hdmi = freqs->vclk;
+
+	/* VENC double pixels for 1080i, 720p and YUV420 modes */
+	if (meson_venc_hdmi_venc_repeat(vic) || yuv420)
+		freqs->venc *= 2;
+
+	freqs->vclk = max(freqs->venc, freqs->hdmi);
+
+	if (mode->flags & DRM_MODE_FLAG_DBLCLK)
+		freqs->venc /= 2;
+}
+
+static enum drm_mode_status
+meson_encoder_hdmi_check_freqs(struct meson_drm *priv,
+			       const struct drm_display_mode *mode, int vic,
+			       bool yuv420, unsigned int bpc)
+{
+	struct meson_encoder_hdmi_freqs freqs;
+
+	meson_encoder_hdmi_get_freqs(mode, vic, yuv420, bpc, &freqs);
+
+	dev_dbg(priv->dev, "%s: phy=%lluHz vclk=%lluHz venc=%lluHz hdmi=%lluHz\n",
+		__func__, freqs.phy, freqs.vclk, freqs.venc, freqs.hdmi);
+
+	/* The DMT check takes the TMDS rate (the pixel clock for 8-bit) */
+	if (!vic)
+		return meson_vclk_dmt_supported_freq(priv, freqs.phy / 10);
+
+	return meson_vclk_vic_supported_freq(priv, freqs.phy, freqs.vclk, bpc);
+}
+
+/*
+ * Without an explicit request, keep 8 bits per component, as before deep
+ * colour was supported: amdgpu does the same. A client that wants deep
+ * colour, typically for HDR, raises the max bpc property.
+ */
+static struct drm_connector_state *
+meson_encoder_hdmi_connector_create_state(struct drm_connector *connector)
+{
+	struct meson_encoder_hdmi *encoder_hdmi =
+		container_of(connector->funcs, struct meson_encoder_hdmi,
+			     connector_funcs);
+	struct drm_connector_state *state;
+
+	state = encoder_hdmi->connector_create_state(connector);
+	if (!IS_ERR(state))
+		state->max_requested_bpc = 8;
+
+	return state;
+}
 
 /*
  * A sink can be seen connected before its EDID is readable: HDMI switches
@@ -172,54 +282,29 @@ static void meson_encoder_hdmi_detach(struct drm_bridge *bridge)
 }
 
 static void meson_encoder_hdmi_set_vclk(struct meson_encoder_hdmi *encoder_hdmi,
-					const struct drm_display_mode *mode)
+					const struct drm_display_mode *mode,
+					unsigned int bpc)
 {
 	struct meson_drm *priv = encoder_hdmi->priv;
 	int vic = drm_match_cea_mode(mode);
-	unsigned long long phy_freq;
-	unsigned long long vclk_freq;
-	unsigned long long venc_freq;
-	unsigned long long hdmi_freq;
+	bool yuv420 = meson_encoder_hdmi_bus_fmt_is_420(encoder_hdmi->output_bus_fmt);
+	struct meson_encoder_hdmi_freqs freqs;
 
-	vclk_freq = mode->clock * 1000ULL;
-
-	/* For 420, pixel clock is half unlike venc clock */
-	if (encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_UYYVYY8_0_5X24)
-		vclk_freq /= 2;
-
-	/* TMDS clock is pixel_clock * 10 */
-	phy_freq = vclk_freq * 10;
+	meson_encoder_hdmi_get_freqs(mode, vic, yuv420, bpc, &freqs);
 
 	if (!vic) {
-		meson_vclk_setup(priv, MESON_VCLK_TARGET_DMT, phy_freq,
-				 vclk_freq, vclk_freq, vclk_freq, false);
+		meson_vclk_setup(priv, MESON_VCLK_TARGET_DMT, freqs.phy,
+				 freqs.vclk, freqs.vclk, freqs.vclk, false, bpc);
 		return;
 	}
 
-	/* 480i/576i needs global pixel doubling */
-	if (mode->flags & DRM_MODE_FLAG_DBLCLK)
-		vclk_freq *= 2;
-
-	venc_freq = vclk_freq;
-	hdmi_freq = vclk_freq;
-
-	/* VENC double pixels for 1080i, 720p and YUV420 modes */
-	if (meson_venc_hdmi_venc_repeat(vic) ||
-	    encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_UYYVYY8_0_5X24)
-		venc_freq *= 2;
-
-	vclk_freq = max(venc_freq, hdmi_freq);
-
-	if (mode->flags & DRM_MODE_FLAG_DBLCLK)
-		venc_freq /= 2;
-
 	dev_dbg(priv->dev,
-		"phy:%lluHz vclk=%lluHz venc=%lluHz hdmi=%lluHz enci=%d\n",
-		phy_freq, vclk_freq, venc_freq, hdmi_freq,
-		priv->venc.hdmi_use_enci);
+		"phy:%lluHz vclk=%lluHz venc=%lluHz hdmi=%lluHz enci=%d bpc=%u\n",
+		freqs.phy, freqs.vclk, freqs.venc, freqs.hdmi,
+		priv->venc.hdmi_use_enci, bpc);
 
-	meson_vclk_setup(priv, MESON_VCLK_TARGET_HDMI, phy_freq, vclk_freq,
-			 venc_freq, hdmi_freq, priv->venc.hdmi_use_enci);
+	meson_vclk_setup(priv, MESON_VCLK_TARGET_HDMI, freqs.phy, freqs.vclk,
+			 freqs.venc, freqs.hdmi, priv->venc.hdmi_use_enci, bpc);
 }
 
 static enum drm_mode_status meson_encoder_hdmi_mode_valid(struct drm_bridge *bridge,
@@ -229,13 +314,9 @@ static enum drm_mode_status meson_encoder_hdmi_mode_valid(struct drm_bridge *bri
 	struct meson_encoder_hdmi *encoder_hdmi = bridge_to_meson_encoder_hdmi(bridge);
 	struct meson_drm *priv = encoder_hdmi->priv;
 	bool is_hdmi2_sink = display_info->hdmi.scdc.supported;
-	unsigned long long clock = mode->clock * 1000ULL;
-	unsigned long long phy_freq;
-	unsigned long long vclk_freq;
-	unsigned long long venc_freq;
-	unsigned long long hdmi_freq;
 	int vic = drm_match_cea_mode(mode);
 	enum drm_mode_status status;
+	bool yuv420;
 
 	dev_dbg(priv->dev, "Modeline " DRM_MODE_FMT "\n", DRM_MODE_ARG(mode));
 
@@ -257,46 +338,15 @@ static enum drm_mode_status meson_encoder_hdmi_mode_valid(struct drm_bridge *bri
 		if (status != MODE_OK)
 			return status;
 
-		return meson_vclk_dmt_supported_freq(priv, clock);
+		return meson_encoder_hdmi_check_freqs(priv, mode, 0, false, 8);
 	/* Check against supported VIC modes */
 	} else if (!meson_venc_hdmi_supported_vic(vic))
 		return MODE_BAD;
 
-	vclk_freq = clock;
+	yuv420 = drm_mode_is_420_only(display_info, mode) ||
+		 (!is_hdmi2_sink && drm_mode_is_420_also(display_info, mode));
 
-	/* For 420, pixel clock is half unlike venc clock */
-	if (drm_mode_is_420_only(display_info, mode) ||
-	    (!is_hdmi2_sink &&
-	     drm_mode_is_420_also(display_info, mode)))
-		vclk_freq /= 2;
-
-	/* TMDS clock is pixel_clock * 10 */
-	phy_freq = vclk_freq * 10;
-
-	/* 480i/576i needs global pixel doubling */
-	if (mode->flags & DRM_MODE_FLAG_DBLCLK)
-		vclk_freq *= 2;
-
-	venc_freq = vclk_freq;
-	hdmi_freq = vclk_freq;
-
-	/* VENC double pixels for 1080i, 720p and YUV420 modes */
-	if (meson_venc_hdmi_venc_repeat(vic) ||
-	    drm_mode_is_420_only(display_info, mode) ||
-	    (!is_hdmi2_sink &&
-	     drm_mode_is_420_also(display_info, mode)))
-		venc_freq *= 2;
-
-	vclk_freq = max(venc_freq, hdmi_freq);
-
-	if (mode->flags & DRM_MODE_FLAG_DBLCLK)
-		venc_freq /= 2;
-
-	dev_dbg(priv->dev,
-		"%s: vclk:%lluHz phy=%lluHz venc=%lluHz hdmi=%lluHz\n",
-		__func__, phy_freq, vclk_freq, venc_freq, hdmi_freq);
-
-	return meson_vclk_vic_supported_freq(priv, phy_freq, vclk_freq);
+	return meson_encoder_hdmi_check_freqs(priv, mode, vic, yuv420, 8);
 }
 
 static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
@@ -307,9 +357,12 @@ static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
 	struct meson_drm *priv = encoder_hdmi->priv;
 	struct drm_connector_state *conn_state;
 	const struct drm_display_mode *mode;
+	struct drm_bridge_state *next_state;
 	struct drm_crtc_state *crtc_state;
 	struct drm_connector *connector;
 	bool yuv420_mode = false;
+	unsigned int tmds_bpc = 8;
+	u32 fmt_ctrl;
 	int vic;
 
 	connector = drm_atomic_get_new_connector_for_encoder(state, bridge->encoder);
@@ -330,29 +383,63 @@ static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
 
 	dev_dbg(priv->dev, "\"%s\" vic %d\n", mode->name, vic);
 
-	if (encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_UYYVYY8_0_5X24) {
+	if (meson_encoder_hdmi_bus_fmt_is_420(encoder_hdmi->output_bus_fmt)) {
 		ycrcb_map = VPU_HDMI_OUTPUT_CRYCB;
 		yuv420_mode = true;
-	} else if (encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_UYVY8_1X16)
+	} else if (encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_UYVY8_1X16) {
 		ycrcb_map = VPU_HDMI_OUTPUT_CRYCB;
+	}
+
+	/*
+	 * The TMDS rate follows what dw-hdmi sends, which can differ from its
+	 * input: 10-bit YCbCr 4:4:4 in, 4:2:2 out runs at the 8-bit rate.
+	 */
+	next_state = drm_atomic_get_new_bridge_state(state, bridge->next_bridge);
+	if (next_state)
+		tmds_bpc = meson_encoder_hdmi_bus_fmt_bpc(next_state->output_bus_cfg.format);
 
 	/* VENC + VENC-DVI Mode setup */
 	meson_venc_hdmi_mode_set(priv, vic, ycrcb_map, yuv420_mode, mode);
 
 	/* VCLK Set clock */
-	meson_encoder_hdmi_set_vclk(encoder_hdmi, mode);
+	meson_encoder_hdmi_set_vclk(encoder_hdmi, mode, tmds_bpc);
 
-	if (encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_UYYVYY8_0_5X24)
+	if (yuv420_mode)
 		/* Setup YUV420 to HDMI-TX, no 10bit diphering */
-		writel_relaxed(2 | (2 << 2),
-			       priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
+		fmt_ctrl = 2 | (2 << 2);
 	else if (encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_UYVY8_1X16)
 		/* Setup YUV422 to HDMI-TX, no 10bit diphering */
-		writel_relaxed(1 | (2 << 2),
-				priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
+		fmt_ctrl = 1 | (2 << 2);
 	else
 		/* Setup YUV444 to HDMI-TX, no 10bit diphering */
-		writel_relaxed(0, priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
+		fmt_ctrl = 0;
+
+	/* No 12 to 10-bit rounding (bit 10) nor dithering (bit 4) either */
+	writel_relaxed(fmt_ctrl, priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
+
+	if (meson_encoder_hdmi_bus_fmt_bpc(encoder_hdmi->output_bus_fmt) == 10) {
+		u32 hdmi_setting = readl_relaxed(priv->io_base +
+						 _REG(VPU_HDMI_SETTING));
+		u32 sync_inv = hdmi_setting &
+			       (VPU_HDMI_INV_HSYNC | VPU_HDMI_INV_VSYNC);
+
+		/*
+		 * Like Amlogic for 10-bit: no 10 to 8-bit dithering, and the
+		 * sync polarity is set in the dither block instead of
+		 * VPU_HDMI_SETTING.
+		 */
+		writel_relaxed(hdmi_setting & ~sync_inv,
+			       priv->io_base + _REG(VPU_HDMI_SETTING));
+		writel_bits_relaxed(VPU_HDMI_DITH_SYNC_INV | VPU_HDMI_DITH_10_TO_8,
+				    sync_inv,
+				    priv->io_base + _REG(VPU_HDMI_DITH_CNTL));
+		encoder_hdmi->dith_cntl_changed = true;
+	} else if (encoder_hdmi->dith_cntl_changed) {
+		/* Back to 8-bit: restore the dither setup found at boot */
+		writel_relaxed(encoder_hdmi->dith_cntl,
+			       priv->io_base + _REG(VPU_HDMI_DITH_CNTL));
+		encoder_hdmi->dith_cntl_changed = false;
+	}
 
 	dev_dbg(priv->dev, "%s\n", priv->venc.hdmi_use_enci ? "VENCI" : "VENCP");
 
@@ -379,6 +466,9 @@ static const u32 meson_encoder_hdmi_out_bus_fmts[] = {
 	MEDIA_BUS_FMT_YUV8_1X24,
 	MEDIA_BUS_FMT_UYVY8_1X16,
 	MEDIA_BUS_FMT_UYYVYY8_0_5X24,
+	/* SC2 only */
+	MEDIA_BUS_FMT_YUV10_1X30,
+	MEDIA_BUS_FMT_UYYVYY10_0_5X30,
 };
 
 static u32 *
@@ -389,10 +479,29 @@ meson_encoder_hdmi_get_inp_bus_fmts(struct drm_bridge *bridge,
 					u32 output_fmt,
 					unsigned int *num_input_fmts)
 {
+	struct meson_encoder_hdmi *encoder_hdmi = bridge_to_meson_encoder_hdmi(bridge);
+	const struct drm_display_mode *mode = &crtc_state->mode;
+	unsigned int bpc = meson_encoder_hdmi_bus_fmt_bpc(output_fmt);
+	struct meson_drm *priv = encoder_hdmi->priv;
 	u32 *input_fmts = NULL;
 	int i;
 
 	*num_input_fmts = 0;
+
+	/*
+	 * 10-bit output is only supported on SC2, and only where the video
+	 * clocks can be set up for it: 3840x2160 at 50/60 Hz only as 4:2:0.
+	 */
+	if (bpc != 8) {
+		if (!meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+			return NULL;
+
+		if (meson_encoder_hdmi_check_freqs(priv, mode,
+						   drm_match_cea_mode(mode),
+						   meson_encoder_hdmi_bus_fmt_is_420(output_fmt),
+						   bpc) != MODE_OK)
+			return NULL;
+	}
 
 	for (i = 0 ; i < ARRAY_SIZE(meson_encoder_hdmi_out_bus_fmts) ; ++i) {
 		if (output_fmt == meson_encoder_hdmi_out_bus_fmts[i]) {
@@ -418,11 +527,35 @@ static int meson_encoder_hdmi_atomic_check(struct drm_bridge *bridge,
 					struct drm_connector_state *conn_state)
 {
 	struct meson_encoder_hdmi *encoder_hdmi = bridge_to_meson_encoder_hdmi(bridge);
+	const struct drm_display_mode *mode = &crtc_state->mode;
 	struct meson_drm *priv = encoder_hdmi->priv;
+	struct drm_bridge_state *next_state;
+	unsigned int bpc;
+	bool yuv420;
 
 	encoder_hdmi->output_bus_fmt = bridge_state->output_bus_cfg.format;
 
 	dev_dbg(priv->dev, "output_bus_fmt %lx\n", encoder_hdmi->output_bus_fmt);
+
+	/*
+	 * With deep colour, dw-hdmi may send another format than it gets
+	 * (10-bit RGB from 4:4:4, 4:2:2 from 4:4:4): the video clocks must
+	 * also work for the TMDS rate of the format it sends.
+	 */
+	next_state = drm_atomic_get_new_bridge_state(crtc_state->state,
+						     bridge->next_bridge);
+	if (!next_state)
+		return 0;
+
+	bpc = meson_encoder_hdmi_bus_fmt_bpc(next_state->output_bus_cfg.format);
+	if (bpc == 8 &&
+	    meson_encoder_hdmi_bus_fmt_bpc(encoder_hdmi->output_bus_fmt) == 8)
+		return 0;
+
+	yuv420 = meson_encoder_hdmi_bus_fmt_is_420(encoder_hdmi->output_bus_fmt);
+	if (meson_encoder_hdmi_check_freqs(priv, mode, drm_match_cea_mode(mode),
+					   yuv420, bpc) != MODE_OK)
+		return -EINVAL;
 
 	return 0;
 }
@@ -545,6 +678,10 @@ int meson_encoder_hdmi_probe(struct meson_drm *priv)
 			  meson_encoder_hdmi_edid_retry_work);
 	meson_encoder_hdmi->connector_funcs = *meson_encoder_hdmi->connector->funcs;
 	meson_encoder_hdmi->connector_funcs.fill_modes = meson_encoder_hdmi_fill_modes;
+	meson_encoder_hdmi->connector_create_state =
+		meson_encoder_hdmi->connector_funcs.atomic_create_state;
+	meson_encoder_hdmi->connector_funcs.atomic_create_state =
+		meson_encoder_hdmi_connector_create_state;
 	meson_encoder_hdmi->connector->funcs = &meson_encoder_hdmi->connector_funcs;
 
 	/* Same connector, with a modeset when the InfoFrame contents change */
@@ -573,7 +710,17 @@ int meson_encoder_hdmi_probe(struct meson_drm *priv)
 	    meson_vpu_is_g12a_gen(priv))
 		drm_connector_attach_hdr_output_metadata_property(meson_encoder_hdmi->connector);
 
-	drm_connector_attach_max_bpc_property(meson_encoder_hdmi->connector, 8, 8);
+	/* SC2 can send 10-bit, 8-bit stays the default (see create_state) */
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
+		drm_connector_attach_max_bpc_property(meson_encoder_hdmi->connector,
+						      8, 10);
+		meson_encoder_hdmi->connector->state->max_requested_bpc = 8;
+		meson_encoder_hdmi->dith_cntl =
+			readl_relaxed(priv->io_base + _REG(VPU_HDMI_DITH_CNTL));
+	} else {
+		drm_connector_attach_max_bpc_property(meson_encoder_hdmi->connector,
+						      8, 8);
+	}
 
 	/* Handle this here until handled by drm_bridge_connector_init() */
 	meson_encoder_hdmi->connector->ycbcr_420_allowed = true;
