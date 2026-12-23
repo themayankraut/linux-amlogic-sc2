@@ -32,6 +32,7 @@ static int fops_vcodec_open(struct file *file)
 	v4l2_fh_add(&ctx->fh, file);
 	dec_dev->filp = file;
 	mutex_init(&ctx->v4l2_intf_lock);
+	mutex_init(&ctx->jpeg_lock);
 	init_waitqueue_head(&ctx->queue);
 	ctx->int_cond = 0;
 

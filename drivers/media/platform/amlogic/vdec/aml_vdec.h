@@ -30,4 +30,8 @@ int aml_vdec_ctrls_setup(struct aml_vdec_ctx *ctx);
 int aml_vdec_queue_init(void *priv, struct vb2_queue *src_vq,
 			struct vb2_queue *dst_vq);
 void aml_vdec_reset_fmts(struct aml_vdec_ctx *ctx);
+void aml_vdec_jpeg_job_end(struct aml_vdec_ctx *ctx,
+			   struct vb2_v4l2_buffer *src,
+			   struct vb2_v4l2_buffer *dst);
+int aml_mjpeg_parse(const u8 *p, u32 len, u32 *width, u32 *height);
 #endif

@@ -186,6 +186,14 @@ struct aml_vdec_ctx {
 	 */
 	u32 visible_width;
 	u32 visible_height;
+	/*
+	 * JPEG is decoded the stateful way: the picture size comes from the
+	 * stream.  A change of it holds the jobs back until the client has
+	 * restarted the CAPTURE queue.
+	 */
+	bool jpeg_src_change;
+	/* orders the end of a JPEG job against V4L2_DEC_CMD_STOP */
+	struct mutex jpeg_lock;
 };
 
 static inline struct aml_vdec_ctx *fh_to_dec_ctx(struct file *file)

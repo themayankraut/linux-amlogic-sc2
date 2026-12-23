@@ -18,7 +18,7 @@
 #include <media/v4l2-mem2mem.h>
 #include <media/videobuf2-dma-contig.h>
 
-#include "aml_vdec_drv.h"
+#include "aml_vdec.h"
 #include "aml_vdec_hw.h"
 #include "mjpeg.h"
 
@@ -85,14 +85,15 @@ static u32 mjpeg_canvas_setup(struct aml_vdec_ctx *ctx, struct vb2_buffer *vb)
 /*
  * The microcode only handles baseline (SOF0/SOF1) 4:2:0 Y/Cb/Cr: a 4:2:2,
  * 4:4:4 or progressive picture decodes "successfully" into garbage, and a
- * grey one fails.  Check the frame header and refuse the rest up front.
+ * grey one fails.  Find the frame header of the JPEG picture at @p; return
+ * 0 and its size for a picture the microcode can decode, -EINVAL otherwise.
  */
-static bool mjpeg_supported(struct device *dev, const u8 *p, u32 len)
+int aml_mjpeg_parse(const u8 *p, u32 len, u32 *width, u32 *height)
 {
 	u32 i = 2;
 
 	if (len < 4 || p[0] != 0xff || p[1] != 0xd8)
-		return false;
+		return -EINVAL;
 	while (i + 4 <= len) {
 		u8 marker;
 		u32 seg;
@@ -116,13 +117,27 @@ static bool mjpeg_supported(struct device *dev, const u8 *p, u32 len)
 			if (p[i + 11] != 0x22 || p[i + 14] != 0x11 ||
 			    p[i + 17] != 0x11)
 				break;
-			return true;
+			*height = (p[i + 5] << 8) | p[i + 6];
+			*width = (p[i + 7] << 8) | p[i + 8];
+			/* a height of 0 waits for a DNL marker: not handled */
+			if (!*width || !*height)
+				break;
+			return 0;
 		}
 		if ((marker >= 0xc2 && marker <= 0xcf && marker != 0xc4 &&
 		     marker != 0xc8 && marker != 0xcc) || marker == 0xda)
 			break;
 		i += 2 + seg;
 	}
+	return -EINVAL;
+}
+
+static bool mjpeg_supported(struct device *dev, const u8 *p, u32 len)
+{
+	u32 w, h;
+
+	if (p && !aml_mjpeg_parse(p, len, &w, &h))
+		return true;
 	dev_dbg(dev, "mjpeg: not a baseline 4:2:0 JPEG\n");
 	return false;
 }
@@ -259,12 +274,22 @@ static void mjpeg_job_done(struct aml_vdec_ctx *ctx, enum vb2_buffer_state st)
 		v4l2_ctrl_request_complete(src->vb2_buf.req_obj.req,
 					   &ctx->ctrl_handler);
 	mjpeg_canvas_free(dev->dec_hw, ctx->codec_priv);
-	if (dst)
+	if (dst) {
 		vb2_set_plane_payload(&dst->vb2_buf, 0,
 				      ctx->pix_fmt[AML_FMT_DST].plane_fmt[0].sizeimage);
+		/*
+		 * Before the buffer goes back: a stateful client finds the
+		 * frame a picture belongs to by its timestamp.
+		 */
+		if (src)
+			v4l2_m2m_buf_copy_metadata(src, dst);
+	}
 	ctx->int_cond = 1;
 	ctx->job_finished = true;
+	mutex_lock(&ctx->jpeg_lock);
+	aml_vdec_jpeg_job_end(ctx, src, dst);
 	v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx, st);
+	mutex_unlock(&ctx->jpeg_lock);
 	wake_up(&ctx->queue);
 }
 

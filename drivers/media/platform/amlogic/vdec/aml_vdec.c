@@ -273,6 +273,88 @@ int aml_vdec_ctrls_setup(struct aml_vdec_ctx *ctx)
 	return v4l2_ctrl_handler_setup(&ctx->ctrl_handler);
 }
 
+static bool aml_vdec_is_jpeg(struct aml_vdec_ctx *ctx);
+static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
+			   struct v4l2_pix_format_mplane *pix_mp);
+
+static void aml_vdec_queue_event(struct aml_vdec_ctx *ctx, u32 type)
+{
+	struct v4l2_event ev = { .type = type };
+
+	if (type == V4L2_EVENT_SOURCE_CHANGE)
+		ev.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION;
+	v4l2_event_queue_fh(&ctx->fh, &ev);
+}
+
+/*
+ * The end of a JPEG job, with jpeg_lock held: the OUTPUT buffer that a
+ * V4L2_DEC_CMD_STOP found last ends the drain.  Its CAPTURE buffer goes
+ * back with V4L2_BUF_FLAG_LAST, and V4L2_EVENT_EOS follows.
+ */
+void aml_vdec_jpeg_job_end(struct aml_vdec_ctx *ctx,
+			   struct vb2_v4l2_buffer *src,
+			   struct vb2_v4l2_buffer *dst)
+{
+	lockdep_assert_held(&ctx->jpeg_lock);
+
+	if (!src || !dst ||
+	    !v4l2_m2m_is_last_draining_src_buf(ctx->fh.m2m_ctx, src))
+		return;
+	dst->flags |= V4L2_BUF_FLAG_LAST;
+	v4l2_m2m_mark_stopped(ctx->fh.m2m_ctx);
+	aml_vdec_queue_event(ctx, V4L2_EVENT_EOS);
+}
+
+/*
+ * A JPEG stream says how large its pictures are in each frame header, and a
+ * stateful client learns it from the driver.  Look at @vb: when its size
+ * differs from the visible area, make the CAPTURE format describe the new
+ * picture, queue V4L2_EVENT_SOURCE_CHANGE and hold the jobs back until the
+ * client has restarted the CAPTURE queue.  With @running, @vb heads a job:
+ * that job's CAPTURE buffer goes back empty with V4L2_BUF_FLAG_LAST, which
+ * tells the client the buffers of the old size are drained.  A picture the
+ * microcode cannot decode changes nothing here; decoding it fails.
+ */
+static bool aml_vdec_jpeg_src_change(struct aml_vdec_ctx *ctx,
+				     struct vb2_buffer *vb, bool running)
+{
+	struct v4l2_pix_format_mplane cap;
+	const u8 *data = vb2_plane_vaddr(vb, 0);
+	u32 w, h;
+
+	if (!data || aml_mjpeg_parse(data, vb2_get_plane_payload(vb, 0), &w, &h))
+		return false;
+	if (w == ctx->visible_width && h == ctx->visible_height)
+		return false;
+
+	dev_dbg(&ctx->dev->plat_dev->dev, "mjpeg: picture size %ux%u -> %ux%u\n",
+		ctx->visible_width, ctx->visible_height, w, h);
+	cap = ctx->pix_fmt[AML_FMT_DST];
+	cap.width = w;
+	cap.height = h;
+	vdec_try_fmt_mp(ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, &cap);
+	ctx->pix_fmt[AML_FMT_DST] = cap;
+	ctx->visible_width = min(w, cap.width);
+	ctx->visible_height = min(h, cap.height);
+	WRITE_ONCE(ctx->jpeg_src_change, true);
+
+	if (running) {
+		struct vb2_v4l2_buffer *dst = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
+
+		if (dst)
+			v4l2_m2m_last_buffer_done(ctx->fh.m2m_ctx, dst);
+	}
+	aml_vdec_queue_event(ctx, V4L2_EVENT_SOURCE_CHANGE);
+	return true;
+}
+
+static int m2mops_vdec_job_ready(void *m2m_priv)
+{
+	struct aml_vdec_ctx *ctx = m2m_priv;
+
+	return !READ_ONCE(ctx->jpeg_src_change);
+}
+
 static void m2mops_vdec_device_run(void *m2m_priv)
 {
 	struct aml_vdec_ctx *ctx = m2m_priv;
@@ -287,6 +369,18 @@ static void m2mops_vdec_device_run(void *m2m_priv)
 		src_buf->vb2_buf.index, dst_buf->vb2_buf.index);
 	if (WARN_ON_ONCE(!ctx->codec_ops->run))
 		goto err_cancel_job;
+
+	if (aml_vdec_is_jpeg(ctx)) {
+		bool changed;
+
+		mutex_lock(&ctx->jpeg_lock);
+		changed = aml_vdec_jpeg_src_change(ctx, &src_buf->vb2_buf, true);
+		mutex_unlock(&ctx->jpeg_lock);
+		if (changed) {
+			v4l2_m2m_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx);
+			return;
+		}
+	}
 
 	src_req = src_buf->vb2_buf.req_obj.req;
 	if (src_req)
@@ -307,7 +401,9 @@ static void m2mops_vdec_device_run(void *m2m_priv)
 	ctx->job_finished = false;
 	ret = ctx->codec_ops->run(ctx);
 
-	v4l2_m2m_buf_copy_metadata(src_buf, dst_buf);
+	/* MJPEG copies it itself, before the buffers go back */
+	if (ctx->curr_dec_type != CODEC_TYPE_MJPEG)
+		v4l2_m2m_buf_copy_metadata(src_buf, dst_buf);
 	/*
 	 * AV1 completes the request itself, in its interrupt handler, before
 	 * the buffer is done - by the time run() returns here the job has
@@ -335,12 +431,21 @@ err_cancel_job:
 	 */
 	if (src_req)
 		v4l2_ctrl_request_complete(src_req, &ctx->ctrl_handler);
+	if (aml_vdec_is_jpeg(ctx)) {
+		mutex_lock(&ctx->jpeg_lock);
+		aml_vdec_jpeg_job_end(ctx, src_buf, dst_buf);
+		v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx,
+						 VB2_BUF_STATE_ERROR);
+		mutex_unlock(&ctx->jpeg_lock);
+		return;
+	}
 	v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx,
 					 VB2_BUF_STATE_ERROR);
 }
 
 const struct v4l2_m2m_ops aml_vdec_m2m_ops = {
 	.device_run = m2mops_vdec_device_run,
+	.job_ready = m2mops_vdec_job_ready,
 };
 
 static int vidioc_vdec_querycap(struct file *file, void *priv,
@@ -849,6 +954,60 @@ static int vidioc_vdec_create_bufs(struct file *file, void *priv,
 	return v4l2_m2m_ioctl_create_bufs(file, priv, create);
 }
 
+static int vidioc_vdec_subscribe_event(struct v4l2_fh *fh,
+				       const struct v4l2_event_subscription *sub)
+{
+	switch (sub->type) {
+	case V4L2_EVENT_SOURCE_CHANGE:
+		return v4l2_src_change_event_subscribe(fh, sub);
+	case V4L2_EVENT_EOS:
+		return v4l2_event_subscribe(fh, sub, 2, NULL);
+	default:
+		return v4l2_ctrl_subscribe_event(fh, sub);
+	}
+}
+
+/*
+ * The stateless codecs take V4L2_DEC_CMD_FLUSH; JPEG, decoded the stateful
+ * way, takes V4L2_DEC_CMD_STOP and START to drain.
+ */
+static int vidioc_vdec_try_decoder_cmd(struct file *file, void *priv,
+				       struct v4l2_decoder_cmd *dc)
+{
+	if (aml_vdec_is_jpeg(fh_to_dec_ctx(file)))
+		return v4l2_m2m_ioctl_try_decoder_cmd(file, priv, dc);
+	return v4l2_m2m_ioctl_stateless_try_decoder_cmd(file, priv, dc);
+}
+
+static int vidioc_vdec_decoder_cmd(struct file *file, void *priv,
+				   struct v4l2_decoder_cmd *dc)
+{
+	struct aml_vdec_ctx *ctx = fh_to_dec_ctx(file);
+	struct v4l2_m2m_ctx *m2m = ctx->fh.m2m_ctx;
+	bool stopped;
+	int ret;
+
+	if (!aml_vdec_is_jpeg(ctx))
+		return v4l2_m2m_ioctl_stateless_decoder_cmd(file, priv, dc);
+
+	ret = v4l2_m2m_ioctl_try_decoder_cmd(file, priv, dc);
+	if (ret)
+		return ret;
+	if (!vb2_is_streaming(v4l2_m2m_get_src_vq(m2m)))
+		return 0;
+
+	mutex_lock(&ctx->jpeg_lock);
+	stopped = v4l2_m2m_has_stopped(m2m);
+	ret = v4l2_m2m_decoder_cmd(file, m2m, dc);
+	if (!ret && dc->cmd == V4L2_DEC_CMD_STOP && v4l2_m2m_has_stopped(m2m))
+		aml_vdec_queue_event(ctx, V4L2_EVENT_EOS);
+	mutex_unlock(&ctx->jpeg_lock);
+
+	if (!ret && dc->cmd == V4L2_DEC_CMD_START && stopped)
+		vb2_clear_last_buffer_dequeued(v4l2_m2m_get_dst_vq(m2m));
+	return ret;
+}
+
 static int vidioc_vdec_enum_fmt_out_mplane(struct file *file,
 					   void *priv, struct v4l2_fmtdesc *f)
 {
@@ -889,10 +1048,10 @@ const struct v4l2_ioctl_ops aml_vdec_ioctl_ops = {
 
 	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
 
-	.vidioc_decoder_cmd = v4l2_m2m_ioctl_stateless_decoder_cmd,
-	.vidioc_try_decoder_cmd = v4l2_m2m_ioctl_stateless_try_decoder_cmd,
+	.vidioc_decoder_cmd = vidioc_vdec_decoder_cmd,
+	.vidioc_try_decoder_cmd = vidioc_vdec_try_decoder_cmd,
 
-	.vidioc_subscribe_event = v4l2_ctrl_subscribe_event,
+	.vidioc_subscribe_event = vidioc_vdec_subscribe_event,
 	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
 
 	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
@@ -999,8 +1158,33 @@ static void vb2_ops_vdec_buf_queue(struct vb2_buffer *vb)
 {
 	struct aml_vdec_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
 	struct vb2_v4l2_buffer *vb2_v4l2 = to_vb2_v4l2_buffer(vb);
+	struct v4l2_m2m_ctx *m2m = ctx->fh.m2m_ctx;
 
-	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, vb2_v4l2);
+	if (aml_vdec_is_jpeg(ctx)) {
+		if (V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type)) {
+			/* a drain that found no CAPTURE buffer ends with this one */
+			mutex_lock(&ctx->jpeg_lock);
+			if (v4l2_m2m_dst_buf_is_last(m2m)) {
+				v4l2_m2m_last_buffer_done(m2m, vb2_v4l2);
+				aml_vdec_queue_event(ctx, V4L2_EVENT_EOS);
+				mutex_unlock(&ctx->jpeg_lock);
+				return;
+			}
+			mutex_unlock(&ctx->jpeg_lock);
+		} else if (!vb2_is_streaming(v4l2_m2m_get_dst_vq(m2m)) &&
+			   !v4l2_m2m_num_src_bufs_ready(m2m)) {
+			/*
+			 * The first picture of a stream that has no CAPTURE
+			 * queue yet: its size is what the client is to set
+			 * that queue up for.
+			 */
+			mutex_lock(&ctx->jpeg_lock);
+			aml_vdec_jpeg_src_change(ctx, vb, false);
+			mutex_unlock(&ctx->jpeg_lock);
+		}
+	}
+
+	v4l2_m2m_buf_queue(m2m, vb2_v4l2);
 }
 
 static void vb2_ops_vdec_buf_finish(struct vb2_buffer *vb)
@@ -1010,6 +1194,13 @@ static void vb2_ops_vdec_buf_finish(struct vb2_buffer *vb)
 static int vb2ops_vdec_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct aml_vdec_ctx *ctx = vb2_get_drv_priv(q);
+
+	if (aml_vdec_is_jpeg(ctx)) {
+		v4l2_m2m_update_start_streaming_state(ctx->fh.m2m_ctx, q);
+		/* a restarted CAPTURE queue ends a source change */
+		if (V4L2_TYPE_IS_CAPTURE(q->type))
+			WRITE_ONCE(ctx->jpeg_src_change, false);
+	}
 
 	if (V4L2_TYPE_IS_OUTPUT(q->type)) {
 		ctx->is_output_streamon = 1;
@@ -1026,8 +1217,14 @@ static void vb2ops_vdec_stop_streaming(struct vb2_queue *q)
 {
 	struct aml_vdec_ctx *ctx = vb2_get_drv_priv(q);
 	struct vb2_v4l2_buffer *src_buf = NULL, *dst_buf = NULL;
+	bool jpeg = aml_vdec_is_jpeg(ctx);
 
-	aml_vdec_release_instance(ctx);
+	/*
+	 * A JPEG client restarts the CAPTURE queue on a source change while
+	 * OUTPUT streams on: the decoder instance has to stay.
+	 */
+	if (!jpeg || V4L2_TYPE_IS_OUTPUT(q->type))
+		aml_vdec_release_instance(ctx);
 
 	if (V4L2_TYPE_IS_OUTPUT(q->type)) {
 		while ((src_buf = v4l2_m2m_src_buf_remove(ctx->m2m_ctx)))
@@ -1037,6 +1234,12 @@ static void vb2ops_vdec_stop_streaming(struct vb2_queue *q)
 		while ((dst_buf = v4l2_m2m_dst_buf_remove(ctx->m2m_ctx)))
 			v4l2_m2m_buf_done(dst_buf, VB2_BUF_STATE_ERROR);
 		ctx->is_cap_streamon = 0;
+	}
+
+	if (jpeg) {
+		mutex_lock(&ctx->jpeg_lock);
+		v4l2_m2m_update_stop_streaming_state(ctx->fh.m2m_ctx, q);
+		mutex_unlock(&ctx->jpeg_lock);
 	}
 }
 
