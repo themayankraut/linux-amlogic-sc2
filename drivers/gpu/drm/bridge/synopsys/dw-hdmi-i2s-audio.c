@@ -41,6 +41,9 @@ static int dw_hdmi_i2s_hw_params(struct device *dev, void *data,
 {
 	struct dw_hdmi_i2s_audio_data *audio = data;
 	struct dw_hdmi *hdmi = audio->hdmi;
+	unsigned int ca = hparms->cea.channel_allocation;
+	u8 cs[AES_IEC958_STATUS_SIZE];
+	bool non_pcm;
 	u8 conf0 = 0;
 	u8 conf1 = 0;
 	u8 conf2;
@@ -108,15 +111,34 @@ static int dw_hdmi_i2s_hw_params(struct device *dev, void *data,
 	 * linear PCM, so that the sink does not play them as audio samples.
 	 * Leave the other AUD_CONF2 bits as they are for linear PCM.
 	 */
+	memcpy(cs, hparms->iec.status, sizeof(cs));
+	non_pcm = cs[0] & IEC958_AES0_NONAUDIO;
 	conf2 = hdmi_read(audio, HDMI_AUD_CONF2);
 	conf2 &= ~(HDMI_AUD_CONF2_HBR | HDMI_AUD_CONF2_NLPCM);
-	if (hparms->iec.status[0] & IEC958_AES0_NONAUDIO)
+
+	if (non_pcm && hparms->channels == 8 && hparms->sample_rate == 192000) {
+		/*
+		 * High bit rate audio (Dolby TrueHD, DTS-HD Master Audio):
+		 * the 768 kHz IEC 61937 stream comes in as eight channels
+		 * at 192 kHz, four consecutive frames on the four I2S
+		 * lanes, and goes out in HBR packets. Audio clock
+		 * regeneration stays at 192 kHz; the channel status carries
+		 * the 768 kHz frame rate and the Audio InfoFrame the eight
+		 * channel allocation (CA 0x13).
+		 */
+		conf2 |= HDMI_AUD_CONF2_HBR;
+		cs[3] &= ~IEC958_AES3_CON_FS;
+		cs[3] |= IEC958_AES3_CON_FS_768000;
+		cs[4] &= ~IEC958_AES4_CON_ORIGFS;
+		ca = 0x13;
+	} else if (non_pcm) {
 		conf2 |= HDMI_AUD_CONF2_NLPCM;
+	}
 
 	dw_hdmi_set_sample_rate(hdmi, hparms->sample_rate);
-	dw_hdmi_set_channel_status(hdmi, hparms->iec.status);
+	dw_hdmi_set_channel_status(hdmi, cs);
 	dw_hdmi_set_channel_count(hdmi, hparms->channels);
-	dw_hdmi_set_channel_allocation(hdmi, hparms->cea.channel_allocation);
+	dw_hdmi_set_channel_allocation(hdmi, ca);
 
 	hdmi_write(audio, inputclkfs, HDMI_AUD_INPUTCLKFS);
 	hdmi_write(audio, conf2, HDMI_AUD_CONF2);
