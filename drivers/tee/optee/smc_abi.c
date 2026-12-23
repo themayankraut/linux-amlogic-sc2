@@ -1729,6 +1729,17 @@ static int optee_protmem_pool_init(struct optee *optee)
 
 /* Secure OSes that differ from the reference implementation */
 #define OPTEE_QUIRK_NO_DYNAMIC_SHM		BIT(0)
+#define OPTEE_QUIRK_AMLOGIC_BOOT_COMPLETE	BIT(1)
+
+/*
+ * The Amlogic secure OS loads no trusted application - it answers "ree
+ * system is not ready" - until the normal world has made this call.  The
+ * vendor kernel makes it from user space, once booted, through its own TEE
+ * driver.  The flag only latches, so making it at probe is enough.
+ */
+#define OPTEE_SMC_AMLOGIC_SYS_BOOT_COMPLETE \
+	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_32, \
+			   ARM_SMCCC_OWNER_TRUSTED_OS, 0xe060)
 
 static int optee_probe(struct platform_device *pdev)
 {
@@ -1784,6 +1795,15 @@ static int optee_probe(struct platform_device *pdev)
 	    (sec_caps & OPTEE_SMC_SEC_CAP_HAVE_RESERVED_SHM)) {
 		pr_info("dynamic shared memory not usable, using reserved shared memory\n");
 		sec_caps &= ~OPTEE_SMC_SEC_CAP_DYNAMIC_SHM;
+	}
+
+	if (quirks & OPTEE_QUIRK_AMLOGIC_BOOT_COMPLETE) {
+		struct arm_smccc_res res;
+
+		invoke_fn(OPTEE_SMC_AMLOGIC_SYS_BOOT_COMPLETE, 0, 0, 0, 0, 0, 0,
+			  0, &res);
+		if (res.a0)
+			pr_warn("boot complete call failed: %#lx\n", res.a0);
 	}
 
 	/*
@@ -1977,7 +1997,8 @@ static const struct of_device_id optee_dt_match[] = {
 	{ .compatible = "linaro,optee-tz" },
 	{
 		.compatible = "amlogic,sc2-optee",
-		.data = (void *)OPTEE_QUIRK_NO_DYNAMIC_SHM,
+		.data = (void *)(OPTEE_QUIRK_NO_DYNAMIC_SHM |
+				 OPTEE_QUIRK_AMLOGIC_BOOT_COMPLETE),
 	},
 	{},
 };
