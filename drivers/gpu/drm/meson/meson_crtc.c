@@ -245,7 +245,8 @@ static void meson_crtc_atomic_flush(struct drm_crtc *crtc,
 	priv->viu.osd1_commit = true;
 	priv->viu.vd1_commit = true;
 
-	meson_encoder_hdmi_update_vrr(priv, crtc_state);
+	meson_venc_vrr_set(priv, meson_encoder_hdmi_update_vrr(priv, crtc_state));
+	meson_venc_vrr_flip(priv);
 }
 
 static const struct drm_crtc_helper_funcs meson_crtc_helper_funcs = {
@@ -336,6 +337,12 @@ void meson_crtc_irq(struct meson_drm *priv)
 {
 	struct meson_crtc *meson_crtc = to_meson_crtc(priv->crtc);
 	unsigned long flags;
+
+	/*
+	 * Before taking the new frame: a commit that sets osd1_commit after
+	 * this point ends this frame again in meson_venc_vrr_flip().
+	 */
+	meson_venc_vrr_vsync(priv);
 
 	/* Update the OSD registers */
 	if (priv->viu.osd1_enabled && priv->viu.osd1_commit) {

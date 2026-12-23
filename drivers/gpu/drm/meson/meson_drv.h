@@ -10,6 +10,7 @@
 #include <linux/device.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
+#include <linux/spinlock.h>
 
 struct drm_crtc;
 struct clk;
@@ -176,6 +177,12 @@ struct meson_drm {
 		bool hdmi_repeat;
 		bool venc_repeat;
 		bool hdmi_use_enci;
+
+		spinlock_t vrr_lock;		/* protects the vrr_* fields */
+		unsigned int vrr_vtotal;	/* nominal frame, 0: cannot vary */
+		unsigned int vrr_vtotal_max;	/* longest frame, 0: VRR is off */
+		unsigned int vrr_last_line;	/* ENCP_VIDEO_MAX_LNCNT */
+		bool vrr_vso_tail;		/* HDMI vsync on the last line */
 	} venc;
 
 	struct {

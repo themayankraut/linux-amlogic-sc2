@@ -990,6 +990,182 @@ bool meson_venc_hdmi_supported_vic(int vic)
 }
 EXPORT_SYMBOL_GPL(meson_venc_hdmi_supported_vic);
 
+/* ENCP_INFO_READ: current line of the progressive encoder */
+#define ENCP_INFO_READ_LINE		GENMASK(28, 16)
+
+/*
+ * Lines that may pass between reading the line counter and the new last
+ * line taking effect. What the counter does when the last line is set
+ * below it is not known, so this must not happen.
+ */
+#define MESON_VENC_VRR_LINE_MARGIN	4
+
+static void meson_venc_vrr_reset(struct meson_drm *priv,
+				 unsigned int vtotal, bool vso_tail)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&priv->venc.vrr_lock, flags);
+	priv->venc.vrr_vtotal = vtotal;
+	priv->venc.vrr_vtotal_max = 0;
+	priv->venc.vrr_last_line = vtotal ? vtotal - 1 : 0;
+	priv->venc.vrr_vso_tail = vso_tail;
+	spin_unlock_irqrestore(&priv->venc.vrr_lock, flags);
+}
+
+static unsigned int meson_venc_encp_line(struct meson_drm *priv)
+{
+	return FIELD_GET(ENCP_INFO_READ_LINE,
+			 readl_relaxed(priv->io_base + _REG(ENCP_INFO_READ)));
+}
+
+/* Called with vrr_lock held */
+static void meson_venc_vrr_write_last_line(struct meson_drm *priv,
+					   unsigned int last)
+{
+	writel_relaxed(last, priv->io_base + _REG(ENCP_VIDEO_MAX_LNCNT));
+	if (priv->venc.vrr_vso_tail)
+		writel_relaxed(last,
+			       priv->io_base + _REG(ENCP_DVI_VSO_BLINE_EVN));
+	priv->venc.vrr_last_line = last;
+}
+
+/*
+ * Called with vrr_lock held: end the current frame as soon as it has its
+ * nominal length.
+ */
+static void meson_venc_vrr_end_frame(struct meson_drm *priv)
+{
+	unsigned int line = meson_venc_encp_line(priv) +
+			    MESON_VENC_VRR_LINE_MARGIN;
+	unsigned int last = max(priv->venc.vrr_vtotal - 1, line);
+
+	/* Already ending soon enough */
+	if (last >= priv->venc.vrr_last_line)
+		return;
+
+	meson_venc_vrr_write_last_line(priv, last);
+}
+
+/**
+ * meson_venc_vrr_set() - Start or stop stretching the frames
+ * @priv: the meson DRM device
+ * @vtotal_max: longest frame in lines, 0 for the fixed refresh rate
+ *
+ * Only the HDMI modes programmed from their timings can vary: their front
+ * porch is the tail of the ENCP line counter, so moving the last line
+ * (ENCP_VIDEO_MAX_LNCNT) stretches it. There is no hardware for this, it
+ * is done per frame: every frame starts with the last line at
+ * @vtotal_max - 1 (meson_venc_vrr_vsync()) and a new frame from userspace
+ * ends it early (meson_venc_vrr_flip()), never before the nominal length.
+ * Frames longer than @vtotal_max are not doubled; the frame is repeated at
+ * the lowest rate.
+ *
+ * The OSD FIFO hold lines and the vsync interrupt stay as set up for the
+ * nominal mode: only lines before the start of the frame are added.
+ *
+ * Context: Process context, sleeps when stopping.
+ */
+void meson_venc_vrr_set(struct meson_drm *priv, unsigned int vtotal_max)
+{
+	unsigned int vtotal, line;
+	unsigned long flags;
+	bool done;
+	int tries;
+
+	spin_lock_irqsave(&priv->venc.vrr_lock, flags);
+
+	vtotal = priv->venc.vrr_vtotal;
+	if (!vtotal || vtotal_max <= vtotal)
+		vtotal_max = 0;
+
+	if (vtotal_max == priv->venc.vrr_vtotal_max) {
+		spin_unlock_irqrestore(&priv->venc.vrr_lock, flags);
+		return;
+	}
+
+	priv->venc.vrr_vtotal_max = vtotal_max;
+
+	/* Starting: the next frame start applies the longest frame */
+	if (vtotal_max) {
+		spin_unlock_irqrestore(&priv->venc.vrr_lock, flags);
+		return;
+	}
+
+	/* Stopping: end a stretched frame, then restore the nominal length */
+	meson_venc_vrr_end_frame(priv);
+	done = priv->venc.vrr_last_line == vtotal - 1;
+	spin_unlock_irqrestore(&priv->venc.vrr_lock, flags);
+
+	for (tries = 0; !done && tries < 3; tries++) {
+		/* Wait for the next frame to start */
+		read_poll_timeout(meson_venc_encp_line, line,
+				  line < vtotal - MESON_VENC_VRR_LINE_MARGIN,
+				  100, 50 * USEC_PER_MSEC, false, priv);
+
+		spin_lock_irqsave(&priv->venc.vrr_lock, flags);
+		if (priv->venc.vrr_vtotal != vtotal ||
+		    priv->venc.vrr_vtotal_max) {
+			done = true;
+		} else if (meson_venc_encp_line(priv) <
+			   vtotal - MESON_VENC_VRR_LINE_MARGIN) {
+			meson_venc_vrr_write_last_line(priv, vtotal - 1);
+			done = true;
+		}
+		spin_unlock_irqrestore(&priv->venc.vrr_lock, flags);
+	}
+
+	if (!done)
+		dev_warn(priv->dev, "VRR: could not restore %u lines\n", vtotal);
+}
+EXPORT_SYMBOL_GPL(meson_venc_vrr_set);
+
+/**
+ * meson_venc_vrr_vsync() - Start a variable frame
+ * @priv: the meson DRM device
+ *
+ * Called from the vsync interrupt, at the start of a frame: hold the frame
+ * until a new one is queued, up to the longest frame.
+ */
+void meson_venc_vrr_vsync(struct meson_drm *priv)
+{
+	spin_lock(&priv->venc.vrr_lock);
+	if (priv->venc.vrr_vtotal_max)
+		meson_venc_vrr_write_last_line(priv,
+					       priv->venc.vrr_vtotal_max - 1);
+	spin_unlock(&priv->venc.vrr_lock);
+}
+
+/**
+ * meson_venc_vrr_flip() - End a variable frame
+ * @priv: the meson DRM device
+ *
+ * Called when a new frame has been queued for the next vsync: end the
+ * current frame once it has its nominal length.
+ */
+void meson_venc_vrr_flip(struct meson_drm *priv)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&priv->venc.vrr_lock, flags);
+	if (priv->venc.vrr_vtotal_max)
+		meson_venc_vrr_end_frame(priv);
+	spin_unlock_irqrestore(&priv->venc.vrr_lock, flags);
+}
+
+/**
+ * meson_venc_vrr_disable() - Forget the variable refresh state
+ * @priv: the meson DRM device
+ *
+ * Called when the encoder is disabled; the next mode set programs the
+ * nominal frame length again.
+ */
+void meson_venc_vrr_disable(struct meson_drm *priv)
+{
+	meson_venc_vrr_reset(priv, 0, false);
+}
+EXPORT_SYMBOL_GPL(meson_venc_vrr_disable);
+
 static void meson_venc_hdmi_get_dmt_vmode(const struct drm_display_mode *mode,
 					  union meson_hdmi_venc_mode *dmt_mode)
 {
@@ -1080,6 +1256,8 @@ void meson_venc_hdmi_mode_set(struct meson_drm *priv, int vic,
 	unsigned int sof_lines;
 	unsigned int vsync_lines;
 	u32 reg;
+
+	meson_venc_vrr_reset(priv, 0, false);
 
 	/* Use VENCI for 480i and 576i and double HDMI pixels */
 	if (mode->flags & DRM_MODE_FLAG_DBLCLK) {
@@ -1625,6 +1803,12 @@ void meson_venc_hdmi_mode_set(struct meson_drm *priv, int vic,
 
 		/* Select ENCP for VIU */
 		meson_vpp_setup_mux(priv, MESON_VIU_VPP_MUX_ENCP);
+
+		/* The front porch of the timing modes is the counter tail */
+		if (vmode == &vmode_dmt &&
+		    !(mode->flags & DRM_MODE_FLAG_INTERLACE))
+			meson_venc_vrr_reset(priv, mode->vtotal,
+					     vs_bline_evn == mode->vtotal - 1);
 	}
 
 	/* Set VPU HDMI setting */
@@ -2109,6 +2293,8 @@ void meson_venc_init(struct meson_drm *priv)
 
 	/* Disable VSync IRQ */
 	meson_venc_disable_vsync(priv);
+
+	meson_venc_vrr_reset(priv, 0, false);
 
 	priv->venc.current_mode = MESON_VENC_MODE_NONE;
 }

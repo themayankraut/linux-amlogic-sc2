@@ -346,6 +346,7 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	/* Hardware Initialization */
 
 	meson_vpu_init(priv);
+	spin_lock_init(&priv->venc.vrr_lock);
 	meson_venc_init(priv);
 	meson_vpp_init(priv);
 	meson_viu_init(priv);

@@ -73,6 +73,10 @@ unsigned int meson_venci_get_field(struct meson_drm *priv);
 
 void meson_venc_enable_vsync(struct meson_drm *priv);
 void meson_venc_disable_vsync(struct meson_drm *priv);
+void meson_venc_vrr_set(struct meson_drm *priv, unsigned int vtotal_max);
+void meson_venc_vrr_vsync(struct meson_drm *priv);
+void meson_venc_vrr_flip(struct meson_drm *priv);
+void meson_venc_vrr_disable(struct meson_drm *priv);
 
 void meson_venc_init(struct meson_drm *priv);
 

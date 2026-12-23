@@ -549,6 +549,8 @@ static void meson_encoder_hdmi_atomic_disable(struct drm_bridge *bridge,
 	struct meson_encoder_hdmi *encoder_hdmi = bridge_to_meson_encoder_hdmi(bridge);
 	struct meson_drm *priv = encoder_hdmi->priv;
 
+	meson_venc_vrr_disable(priv);
+
 	writel_bits_relaxed(0x3, 0,
 			    priv->io_base + _REG(VPU_HDMI_SETTING));
 
