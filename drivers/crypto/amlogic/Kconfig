@@ -9,7 +9,7 @@ config CRYPTO_DEV_AMLOGIC_GXL
 	select CRYPTO_AES
 	help
 	  Select y here to have support for the cryptographic offloader
-	  available on Amlogic GXL SoC.
+	  available on Amlogic GXL and SC2 SoCs.
 	  This hardware handles AES ciphers in ECB/CBC mode.
 
 	  To compile this driver as a module, choose M here: the module

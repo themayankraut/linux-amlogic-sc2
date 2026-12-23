@@ -251,7 +251,7 @@ static int meson_crypto_probe(struct platform_device *pdev)
 	if (IS_ERR(mc->base))
 		return PTR_ERR(mc->base);
 
-	mc->busclk = devm_clk_get(&pdev->dev, "blkmv");
+	mc->busclk = devm_clk_get(&pdev->dev, NULL);
 	if (IS_ERR(mc->busclk)) {
 		err = PTR_ERR(mc->busclk);
 		dev_err(&pdev->dev, "Cannot get core clock err=%d\n", err);
@@ -325,8 +325,16 @@ static const struct meson_pdata meson_gxl_pdata = {
 	.aes192 = true,
 };
 
+static const struct meson_pdata meson_sc2_pdata = {
+	.status_reg = 0x8,
+	.flow_cnt = 1,
+	.keyiv_desc_len = 48,
+	.aes192 = false,
+};
+
 static const struct of_device_id meson_crypto_of_match_table[] = {
 	{ .compatible = "amlogic,gxl-crypto", .data = &meson_gxl_pdata },
+	{ .compatible = "amlogic,sc2-crypto", .data = &meson_sc2_pdata },
 	{}
 };
 MODULE_DEVICE_TABLE(of, meson_crypto_of_match_table);
