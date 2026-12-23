@@ -80,10 +80,25 @@ struct meson_flow {
 };
 
 /*
+ * struct meson_pdata - SoC specific data
+ * @status_reg:		word offset of the status register of flow 0
+ * @flow_cnt:		number of flows (DMA threads) used, one interrupt each
+ * @keyiv_desc_len:	bytes of the key/IV store loaded by one descriptor
+ * @aes192:		the engine supports 192 bit AES keys
+ */
+struct meson_pdata {
+	u32 status_reg;
+	unsigned int flow_cnt;
+	unsigned int keyiv_desc_len;
+	bool aes192;
+};
+
+/*
  * struct meson_dev - main container for all this driver information
  * @base:	base address of amlogic-crypto
  * @busclk:	bus clock for amlogic-crypto
  * @dev:	the platform device
+ * @pdata:	SoC specific data
  * @chanlist:	array of all flow
  * @flow:	flow to use in next request
  * @irqs:	IRQ numbers for amlogic-crypto
@@ -94,6 +109,7 @@ struct meson_dev {
 	void __iomem *base;
 	struct clk *busclk;
 	struct device *dev;
+	const struct meson_pdata *pdata;
 	struct meson_flow *chanlist;
 	atomic_t flow;
 	int irqs[MAXFLOW];

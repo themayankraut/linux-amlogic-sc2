@@ -19,15 +19,20 @@
 
 static int get_engine_number(struct meson_dev *mc)
 {
-	return atomic_inc_return(&mc->flow) % MAXFLOW;
+	return atomic_inc_return(&mc->flow) % mc->pdata->flow_cnt;
 }
 
 static bool meson_cipher_need_fallback(struct skcipher_request *areq)
 {
+	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(areq);
+	struct meson_cipher_tfm_ctx *op = crypto_skcipher_ctx(tfm);
 	struct scatterlist *src_sg = areq->src;
 	struct scatterlist *dst_sg = areq->dst;
 
 	if (areq->cryptlen == 0)
+		return true;
+
+	if (op->keylen == AES_KEYSIZE_192 && !op->mc->pdata->aes192)
 		return true;
 
 	if (sg_nents(src_sg) != sg_nents(dst_sg))
@@ -93,7 +98,7 @@ static int meson_cipher(struct skcipher_request *areq)
 	struct skcipher_alg *alg = crypto_skcipher_alg(tfm);
 	struct meson_alg_template *algt;
 	int flow = rctx->flow;
-	unsigned int todo, eat, len;
+	unsigned int todo, eat, len, desc_len;
 	struct scatterlist *src_sg = areq->src;
 	struct scatterlist *dst_sg = areq->dst;
 	struct meson_desc *desc;
@@ -152,6 +157,10 @@ static int meson_cipher(struct skcipher_request *areq)
 	if (keyivlen == 24)
 		keyivlen = 32;
 
+	/* the key/IV store is loaded in chunks of a SoC specific size */
+	desc_len = mc->pdata->keyiv_desc_len;
+	keyivlen = round_up(keyivlen, desc_len);
+
 	phykeyiv = dma_map_single(mc->dev, bkeyiv, keyivlen,
 				  DMA_TO_DEVICE);
 	err = dma_mapping_error(mc->dev, phykeyiv);
@@ -166,10 +175,10 @@ static int meson_cipher(struct skcipher_request *areq)
 	while (keyivlen > eat) {
 		desc = &mc->chanlist[flow].tl[tloffset];
 		memset(desc, 0, sizeof(struct meson_desc));
-		todo = min(keyivlen - eat, 16u);
-		desc->t_src = cpu_to_le32(phykeyiv + i * 16);
-		desc->t_dst = cpu_to_le32(i * 16);
-		v = (MODE_KEY << 20) | DESC_OWN | 16;
+		todo = min(keyivlen - eat, desc_len);
+		desc->t_src = cpu_to_le32(phykeyiv + i * desc_len);
+		desc->t_dst = cpu_to_le32(i * desc_len);
+		v = (MODE_KEY << 20) | DESC_OWN | desc_len;
 		desc->t_status = cpu_to_le32(v);
 
 		eat += todo;

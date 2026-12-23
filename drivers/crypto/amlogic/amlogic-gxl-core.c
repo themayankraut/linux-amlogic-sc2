@@ -19,6 +19,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 
 #include "amlogic-gxl.h"
 
@@ -28,11 +29,13 @@ static irqreturn_t meson_irq_handler(int irq, void *data)
 	int flow;
 	u32 p;
 
-	for (flow = 0; flow < MAXFLOW; flow++) {
+	for (flow = 0; flow < mc->pdata->flow_cnt; flow++) {
 		if (mc->irqs[flow] == irq) {
-			p = readl(mc->base + ((0x04 + flow) << 2));
+			u32 status = (mc->pdata->status_reg + flow) << 2;
+
+			p = readl(mc->base + status);
 			if (p) {
-				writel_relaxed(0xF, mc->base + ((0x4 + flow) << 2));
+				writel_relaxed(0xF, mc->base + status);
 				mc->chanlist[flow].status = 1;
 				complete(&mc->chanlist[flow].complete);
 				return IRQ_HANDLED;
@@ -108,10 +111,10 @@ static struct meson_alg_template mc_algs[] = {
 
 static int meson_debugfs_show(struct seq_file *seq, void *v)
 {
-	struct meson_dev *mc __maybe_unused = seq->private;
+	struct meson_dev *mc = seq->private;
 	int i;
 
-	for (i = 0; i < MAXFLOW; i++)
+	for (i = 0; i < mc->pdata->flow_cnt; i++)
 		seq_printf(seq, "Channel %d: nreq %lu\n", i,
 #ifdef CONFIG_CRYPTO_DEV_AMLOGIC_GXL_DEBUG
 			   mc->chanlist[i].stat_req);
@@ -156,12 +159,12 @@ static int meson_allocate_chanlist(struct meson_dev *mc)
 {
 	int i, err;
 
-	mc->chanlist = devm_kcalloc(mc->dev, MAXFLOW,
+	mc->chanlist = devm_kcalloc(mc->dev, mc->pdata->flow_cnt,
 				    sizeof(struct meson_flow), GFP_KERNEL);
 	if (!mc->chanlist)
 		return -ENOMEM;
 
-	for (i = 0; i < MAXFLOW; i++) {
+	for (i = 0; i < mc->pdata->flow_cnt; i++) {
 		init_completion(&mc->chanlist[i].complete);
 
 		mc->chanlist[i].engine = crypto_engine_alloc_init(mc->dev, true);
@@ -240,6 +243,10 @@ static int meson_crypto_probe(struct platform_device *pdev)
 	mc->dev = &pdev->dev;
 	platform_set_drvdata(pdev, mc);
 
+	mc->pdata = device_get_match_data(&pdev->dev);
+	if (!mc->pdata)
+		return -EINVAL;
+
 	mc->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(mc->base))
 		return PTR_ERR(mc->base);
@@ -251,7 +258,7 @@ static int meson_crypto_probe(struct platform_device *pdev)
 		return err;
 	}
 
-	for (i = 0; i < MAXFLOW; i++) {
+	for (i = 0; i < mc->pdata->flow_cnt; i++) {
 		mc->irqs[i] = platform_get_irq(pdev, i);
 		if (mc->irqs[i] < 0)
 			return mc->irqs[i];
@@ -290,7 +297,7 @@ static int meson_crypto_probe(struct platform_device *pdev)
 	return 0;
 error_alg:
 	meson_unregister_algs(mc);
-	meson_free_chanlist(mc, MAXFLOW - 1);
+	meson_free_chanlist(mc, mc->pdata->flow_cnt - 1);
 error_flow:
 	clk_disable_unprepare(mc->busclk);
 	return err;
@@ -306,13 +313,20 @@ static void meson_crypto_remove(struct platform_device *pdev)
 
 	meson_unregister_algs(mc);
 
-	meson_free_chanlist(mc, MAXFLOW - 1);
+	meson_free_chanlist(mc, mc->pdata->flow_cnt - 1);
 
 	clk_disable_unprepare(mc->busclk);
 }
 
+static const struct meson_pdata meson_gxl_pdata = {
+	.status_reg = 0x4,
+	.flow_cnt = 2,
+	.keyiv_desc_len = 16,
+	.aes192 = true,
+};
+
 static const struct of_device_id meson_crypto_of_match_table[] = {
-	{ .compatible = "amlogic,gxl-crypto", },
+	{ .compatible = "amlogic,gxl-crypto", .data = &meson_gxl_pdata },
 	{}
 };
 MODULE_DEVICE_TABLE(of, meson_crypto_of_match_table);
