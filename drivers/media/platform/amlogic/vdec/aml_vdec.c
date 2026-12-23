@@ -445,6 +445,12 @@ static int vidioc_vdec_enum_framesizes(struct file *file, void *priv,
 	return 0;
 }
 
+/* Height alignment of the decoded picture in a CAPTURE buffer. */
+static u32 vdec_cap_height_align(struct aml_vdec_ctx *ctx)
+{
+	return ctx->dev->pvdec_data->dec_fmt->align;
+}
+
 static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
 			   struct v4l2_pix_format_mplane *pix_mp)
 {
@@ -464,7 +470,10 @@ static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
 	}
 
 	align = ctx->dev->pvdec_data->dec_fmt->align;
-	pix_mp->height = ALIGN(pix_mp->height, align);
+	if (V4L2_TYPE_IS_OUTPUT(type))
+		pix_mp->height = ALIGN(pix_mp->height, align);
+	else
+		pix_mp->height = ALIGN(pix_mp->height, vdec_cap_height_align(ctx));
 	pix_mp->width = ALIGN(pix_mp->width, align);
 
 	v4l2_apply_frmsize_constraints(&pix_mp->width, &pix_mp->height,
@@ -514,7 +523,9 @@ static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
 static int vdec_s_fmt_output(struct aml_vdec_ctx *ctx, struct v4l2_format *f)
 {
 	struct v4l2_pix_format_mplane *pix_mp = &f->fmt.pix_mp;
+	struct v4l2_pix_format_mplane cap;
 	const struct aml_video_fmt *out_fmt;
+	u32 width = pix_mp->width, height = pix_mp->height;
 	struct vb2_queue *vq;
 	int ret;
 
@@ -535,7 +546,20 @@ static int vdec_s_fmt_output(struct aml_vdec_ctx *ctx, struct v4l2_format *f)
 	set_pic_info(ctx, pix_mp, f->type);
 
 	ctx->pix_fmt[AML_FMT_SRC] = *pix_mp;
-	ctx->pix_fmt[AML_FMT_DST] = *pix_mp;
+
+	/*
+	 * The CAPTURE format follows: the picture size the client gave,
+	 * aligned as the codec's output path needs it, in the current
+	 * CAPTURE pixel format.  It used to be a copy of the OUTPUT format,
+	 * coded pixel format and all, until the client set its own.
+	 */
+	cap = ctx->pix_fmt[AML_FMT_DST];
+	cap.width = width;
+	cap.height = height;
+	vdec_try_fmt_mp(ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, &cap);
+	ctx->pix_fmt[AML_FMT_DST] = cap;
+	ctx->visible_width = min(width, cap.width);
+	ctx->visible_height = min(height, cap.height);
 
 	return ret;
 }
@@ -687,6 +711,40 @@ static int vidioc_vdec_g_fmt_cap_mplane(struct file *file, void *priv,
 	return vdec_g_fmt(ctx, f);
 }
 
+/*
+ * The visible area of a decoded picture: the size the client set on the
+ * OUTPUT queue.  The CAPTURE format can be larger, aligned up for the
+ * hardware.
+ */
+static int vidioc_vdec_g_selection(struct file *file, void *priv,
+				   struct v4l2_selection *s)
+{
+	struct aml_vdec_ctx *ctx = fh_to_dec_ctx(file);
+	struct v4l2_pix_format_mplane *cap = &ctx->pix_fmt[AML_FMT_DST];
+
+	if (s->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
+		return -EINVAL;
+
+	s->r.left = 0;
+	s->r.top = 0;
+	switch (s->target) {
+	case V4L2_SEL_TGT_COMPOSE:
+	case V4L2_SEL_TGT_COMPOSE_DEFAULT:
+		s->r.width = ctx->visible_width ? : cap->width;
+		s->r.height = ctx->visible_height ? : cap->height;
+		break;
+	case V4L2_SEL_TGT_COMPOSE_BOUNDS:
+	case V4L2_SEL_TGT_COMPOSE_PADDED:
+		s->r.width = cap->width;
+		s->r.height = cap->height;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static int vidioc_vdec_enum_fmt_out_mplane(struct file *file,
 					   void *priv, struct v4l2_fmtdesc *f)
 {
@@ -711,6 +769,7 @@ const struct v4l2_ioctl_ops aml_vdec_ioctl_ops = {
 	.vidioc_try_fmt_vid_cap_mplane = vidioc_try_fmt_cap_mplane,
 	.vidioc_s_fmt_vid_cap_mplane = vidioc_vdec_s_fmt_cap_mplane,
 	.vidioc_g_fmt_vid_cap_mplane = vidioc_vdec_g_fmt_cap_mplane,
+	.vidioc_g_selection = vidioc_vdec_g_selection,
 
 	.vidioc_enum_fmt_vid_out = vidioc_vdec_enum_fmt_out_mplane,
 	.vidioc_try_fmt_vid_out_mplane = vidioc_try_fmt_out_mplane,

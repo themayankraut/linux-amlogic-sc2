@@ -180,6 +180,12 @@ struct aml_vdec_ctx {
 	void *codec_priv;
 	bool hevc_ext_st_rps;
 	bool hevc_ext_lt_rps;
+	/*
+	 * The picture size the client set on the OUTPUT queue, before any
+	 * alignment: the visible area of the CAPTURE buffers.  0 until set.
+	 */
+	u32 visible_width;
+	u32 visible_height;
 };
 
 static inline struct aml_vdec_ctx *fh_to_dec_ctx(struct file *file)
