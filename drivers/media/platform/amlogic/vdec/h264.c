@@ -267,6 +267,7 @@ struct aml_h264_ctx {
 	u32 mb_height;
 	u32 mb_total;
 	u32 max_num_ref_frames;
+	u32 av_scratch0;	/* DPB sizes, repeated on a config request */
 
 	struct vdec_h264_stateless_ctrl_ref ctrl_ref;
 
@@ -641,9 +642,9 @@ static void config_pps_params(struct aml_h264_ctx *h264_ctx,
 	h264_ctx->max_num_ref_frames = max_list_size > h264_ctx->max_num_ref_frames ?
 						max_list_size : h264_ctx->max_num_ref_frames;
 
-	regmap_write(hw->map[DOS_BUS], AV_SCRATCH_0,
-		     ((h264_ctx->max_num_ref_frames + 1) << 24) |
-		     (max_reference_size << 16) | (max_reference_size << 8));
+	h264_ctx->av_scratch0 = ((h264_ctx->max_num_ref_frames + 1) << 24) |
+				(max_reference_size << 16) | (max_reference_size << 8);
+	regmap_write(hw->map[DOS_BUS], AV_SCRATCH_0, h264_ctx->av_scratch0);
 
 	for (i = 0; i < 0x100; i += 4) {
 		for (ii = 0; ii < 4; ii++)
@@ -2081,8 +2082,17 @@ static irqreturn_t h264_threaded_isr_func(int irq, void *priv)
 		dev_dbg(&dev->plat_dev->dev,
 			"config request, scaling lists %d\n",
 			h264_ctx->dpb_param.l.data[TARGET_NUM_SCALING_LIST]);
+		/*
+		 * The microcode clears AV_SCRATCH_0 when it raises the request
+		 * and waits for the DPB sizes to be written back, as the vendor
+		 * driver does in its config-request path. On SC2 it raises the
+		 * request for every SPS in the bitstream, and without the sizes
+		 * it never starts decoding.
+		 */
+		regmap_write(hw->map[DOS_BUS], AV_SCRATCH_0, h264_ctx->av_scratch0);
 		regmap_write(hw->map[DOS_BUS], DPB_STATUS_REG, H264_ACTION_CONFIG_DONE);
-		dev_dbg(&dev->plat_dev->dev, "action config done\n");
+		dev_dbg(&dev->plat_dev->dev, "action config done, scratch0 0x%x\n",
+			h264_ctx->av_scratch0);
 		break;
 	case H264_SLICE_DATA_DONE:
 	case H264_DECODE_BUFEMPTY:
