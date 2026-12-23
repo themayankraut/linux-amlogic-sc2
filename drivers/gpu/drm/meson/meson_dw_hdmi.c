@@ -309,27 +309,26 @@ static inline void dw_hdmi_g12a_dwc_write(struct meson_dw_hdmi *dw_hdmi,
 
 /* Bridge */
 
-/* Setup PHY bandwidth modes */
+/* Setup PHY bandwidth modes for the TMDS character rate (in kHz) */
 static void meson_hdmi_phy_setup_mode(struct meson_dw_hdmi *dw_hdmi,
-				      const struct drm_display_mode *mode,
-				      bool mode_is_420)
+				      unsigned int tmds_rate)
 {
-	unsigned int pixel_clock = mode->clock;
-
-	/* For 420, pixel clock is half unlike venc clock */
-	if (mode_is_420) pixel_clock /= 2;
-
+	/*
+	 * The TMDS rate is the pixel clock for 8-bit 4:4:4, half of it for
+	 * 8-bit 4:2:0 and 1.25 times higher for 10-bit: 3840x2160 at 30 Hz
+	 * in 10-bit needs the 3.7125 Gbps settings like 5.94 Gbps.
+	 */
 	if (dw_hdmi_is_compatible(dw_hdmi, "amlogic,meson-gxl-dw-hdmi") ||
 	    dw_hdmi_is_compatible(dw_hdmi, "amlogic,meson-gxm-dw-hdmi")) {
-		if (pixel_clock >= 371250) {
+		if (tmds_rate >= 371250) {
 			/* 5.94Gbps, 3.7125Gbps */
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x333d3282);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2136315b);
-		} else if (pixel_clock >= 297000) {
+		} else if (tmds_rate >= 297000) {
 			/* 2.97Gbps */
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33303382);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2036315b);
-		} else if (pixel_clock >= 148500) {
+		} else if (tmds_rate >= 148500) {
 			/* 1.485Gbps */
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33303362);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2016315b);
@@ -340,11 +339,11 @@ static void meson_hdmi_phy_setup_mode(struct meson_dw_hdmi *dw_hdmi,
 		}
 	} else if (dw_hdmi_is_compatible(dw_hdmi,
 					 "amlogic,meson-gxbb-dw-hdmi")) {
-		if (pixel_clock >= 371250) {
+		if (tmds_rate >= 371250) {
 			/* 5.94Gbps, 3.7125Gbps */
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33353245);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2100115b);
-		} else if (pixel_clock >= 297000) {
+		} else if (tmds_rate >= 297000) {
 			/* 2.97Gbps */
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33634283);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0xb000115b);
@@ -355,12 +354,12 @@ static void meson_hdmi_phy_setup_mode(struct meson_dw_hdmi *dw_hdmi,
 		}
 	} else if (dw_hdmi_is_compatible(dw_hdmi,
 					 "amlogic,meson-g12a-dw-hdmi")) {
-		if (pixel_clock >= 371250) {
+		if (tmds_rate >= 371250) {
 			/* 5.94Gbps, 3.7125Gbps */
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x37eb65c4);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x0000080b);
-		} else if (pixel_clock >= 297000) {
+		} else if (tmds_rate >= 297000) {
 			/* 2.97Gbps */
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33eb6262);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
@@ -373,12 +372,12 @@ static void meson_hdmi_phy_setup_mode(struct meson_dw_hdmi *dw_hdmi,
 		}
 	} else if (dw_hdmi_is_compatible(dw_hdmi,
 					 "amlogic,meson-sc2-dw-hdmi")) {
-		if (pixel_clock >= 371250) {
+		if (tmds_rate >= 371250) {
 			/* 5.94Gbps, 3.7125Gbps */
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x0000080b);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x37eb65c4);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
-		} else if (pixel_clock >= 297000) {
+		} else if (tmds_rate >= 297000) {
 			/* 2.97Gbps */
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x00000003);
 			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33eb42a2);
@@ -410,22 +409,17 @@ static int dw_hdmi_phy_init(struct dw_hdmi *hdmi, void *data,
 			    const struct drm_display_mode *mode)
 {
 	struct meson_dw_hdmi *dw_hdmi = (struct meson_dw_hdmi *)data;
-	bool is_hdmi2_sink = display->hdmi.scdc.supported;
 	struct meson_drm *priv = dw_hdmi->priv;
 	unsigned int wr_clk =
 		readl_relaxed(priv->io_base + _REG(VPU_HDMI_SETTING));
-	bool mode_is_420 = false;
+	/* Follows the output bus format: colour depth and YCbCr 4:2:0 */
+	unsigned int tmds_rate = dw_hdmi_get_tmds_char_rate(hdmi) / 1000;
 
-	DRM_DEBUG_DRIVER("\"%s\" div%d\n", mode->name,
-			 mode->clock > 340000 ? 40 : 10);
-
-	if (drm_mode_is_420_only(display, mode) ||
-	    (!is_hdmi2_sink && drm_mode_is_420_also(display, mode)) ||
-	    dw_hdmi_bus_fmt_is_420(hdmi))
-		mode_is_420 = true;
+	DRM_DEBUG_DRIVER("\"%s\" tmds %u kHz div%d\n", mode->name, tmds_rate,
+			 tmds_rate > 340000 ? 40 : 10);
 
 	/* TMDS pattern setup */
-	if (mode->clock > 340000 && !mode_is_420) {
+	if (tmds_rate > 340000) {
 		dw_hdmi->data->top_write(dw_hdmi, HDMITX_TOP_TMDS_CLK_PTTN_01,
 				  0);
 		dw_hdmi->data->top_write(dw_hdmi, HDMITX_TOP_TMDS_CLK_PTTN_23,
@@ -443,7 +437,7 @@ static int dw_hdmi_phy_init(struct dw_hdmi *hdmi, void *data,
 	dw_hdmi->data->top_write(dw_hdmi, HDMITX_TOP_TMDS_CLK_PTTN_CNTL, 0x2);
 
 	/* Setup PHY parameters */
-	meson_hdmi_phy_setup_mode(dw_hdmi, mode, mode_is_420);
+	meson_hdmi_phy_setup_mode(dw_hdmi, tmds_rate);
 
 	/* Disable clock, fifo, fifo_wr */
 	meson_dw_hdmi_phy_update_bits(dw_hdmi, HDMI_PHY_CNTL1, 0xf, 0);
