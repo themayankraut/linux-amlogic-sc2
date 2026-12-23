@@ -669,6 +669,8 @@ static struct clk_regmap s4_hdmi_pll_dco = {
 		.range = &s4_hdmi_pll_mult_range,
 		.init_regs = s4_hdmi_pll_init_regs,
 		.init_count = ARRAY_SIZE(s4_hdmi_pll_init_regs),
+		/* keep the PLL of the bootloader's boot logo running */
+		.flags = CLK_MESON_PLL_NOINIT_ENABLED,
 	},
 	.hw.init = &(struct clk_init_data){
 		.name = "hdmi_pll_dco",
