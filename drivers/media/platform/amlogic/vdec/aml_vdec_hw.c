@@ -148,6 +148,15 @@ static int vdec_clock_gate_init(struct aml_vdec_hw *hw)
 	hw->gates[CLK_VDEC].id = "vdec";
 	hw->gates[CLK_HVDEC].id = "hevcf";
 
+	/*
+	 * The HEVC core has a second clock for its back end (deblocking, SAO).
+	 * Where the boot firmware leaves it off, the first back-end register
+	 * write hangs the SoC, so turn it on with hevcf when it is described.
+	 */
+	hw->hevcb = devm_clk_get_optional(hw->dev, "hevcb");
+	if (IS_ERR(hw->hevcb))
+		return PTR_ERR(hw->hevcb);
+
 	return devm_clk_bulk_get(hw->dev, CLK_MAX, hw->gates);
 }
 
@@ -284,6 +293,14 @@ static void pm_vdec_power_domain_power_on(struct aml_vdec_hw *hw, int id)
 
 	if (gate_node) {
 		clk_prepare_enable(gate_node->clk);
+		if (id == HVDEC) {
+			if (hevcf_rate)
+				clk_set_rate(hw->hevcb, hevcf_rate);
+			clk_prepare_enable(hw->hevcb);
+			if (hw->hevcb)
+				dev_dbg(hw->dev, "hevcb %lu Hz\n",
+					clk_get_rate(hw->hevcb));
+		}
 		if (id == HVDEC && hevcf_rate) {
 			clk_set_rate(gate_node->clk, hevcf_rate);
 			dev_info(hw->dev, "hevcf %lu Hz\n",
@@ -323,6 +340,8 @@ static void pm_vdec_power_domain_power_off(struct aml_vdec_hw *hw, int id)
 		gate_node = vdec_get_clk_by_name(hw, "hevcf");
 
 	if (gate_node) {
+		if (id == HVDEC)
+			clk_disable_unprepare(hw->hevcb);
 		clk_disable_unprepare(gate_node->clk);
 		dev_dbg(hw->dev, "the %-15s clock off\n", gate_node->id);
 	} else {

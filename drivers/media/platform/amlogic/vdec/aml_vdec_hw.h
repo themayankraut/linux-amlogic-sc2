@@ -124,6 +124,7 @@ struct aml_vdec_hw {
 	const struct power_manager_s *pm;
 	struct aml_vdec_hw_ops hw_ops;
 	struct clk_bulk_data gates[CLK_MAX];
+	struct clk *hevcb;	/* HEVC back end, optional */
 	int dec_irq;
 	int hevc_irq;
 	atomic_t hevc_irq_count;
