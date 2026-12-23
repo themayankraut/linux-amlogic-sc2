@@ -7,6 +7,8 @@
 /dts-v1/;
 
 #include "meson-sc2.dtsi"
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/sound/meson-g12a-tohdmitx.h>
 
 / {
@@ -23,6 +25,38 @@
 		mmc0 = &emmc;
 		mmc1 = &sd;
 		mmc2 = &sdio;
+	};
+
+	gpio-keys-polled {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+
+		/* reset pinhole on the back */
+		key-reset {
+			label = "reset";
+			gpios = <&gpio GPIOE_2 GPIO_ACTIVE_HIGH>;
+			linux,code = <KEY_RESTART>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-status {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&gpio GPIOZ_9 GPIO_ACTIVE_LOW>;
+			/* heartbeat while booting; userspace sets it steady at boot-ok */
+			linux,default-trigger = "heartbeat";
+		};
+
+		led-standby {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_STANDBY;
+			gpios = <&gpio GPIOD_11 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+			panic-indicator;
+		};
 	};
 
 	chosen {
