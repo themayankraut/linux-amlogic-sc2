@@ -352,6 +352,11 @@ static int vidioc_vdec_querycap(struct file *file, void *priv,
 	return 0;
 }
 
+static bool aml_vdec_is_jpeg(struct aml_vdec_ctx *ctx)
+{
+	return ctx->dec_fmt[AML_FMT_SRC].fourcc == V4L2_PIX_FMT_JPEG;
+}
+
 static int vidioc_vdec_enum_fmt(struct aml_vdec_ctx *ctx,
 				struct v4l2_fmtdesc *f, bool is_output)
 {
@@ -364,6 +369,10 @@ static int vidioc_vdec_enum_fmt(struct aml_vdec_ctx *ctx,
 		if (is_output && fmt->type != AML_FMT_DEC)
 			continue;
 		if (!is_output && fmt->type != AML_FMT_FRAME)
+			continue;
+		/* The JPEG microcode writes planar 4:2:0 only. */
+		if (!is_output && aml_vdec_is_jpeg(ctx) &&
+		    fmt->fourcc != V4L2_PIX_FMT_YUV420)
 			continue;
 
 		if (j == f->index) {
@@ -466,11 +475,43 @@ static u32 vdec_cap_height_align(struct aml_vdec_ctx *ctx)
 	}
 }
 
+/*
+ * A JPEG picture is full-range BT.601 YCbCr, so that is what the CAPTURE
+ * side reports.  The compressed OUTPUT side keeps the defaults instead of
+ * taking whatever the client sets: GStreamer's v4l2jpegdec asks for every
+ * colour space in turn, and lists each one the driver accepts as a
+ * colorimetry its sink pad takes - which then misses the "1:0:0:0" that
+ * jpegparse puts in its caps, and nothing links.  A format that keeps the
+ * defaults puts no colorimetry restriction in the sink caps at all.
+ */
+static void vdec_jpeg_colorimetry(enum v4l2_buf_type type,
+				  struct v4l2_pix_format_mplane *pix_mp)
+{
+	if (V4L2_TYPE_IS_OUTPUT(type)) {
+		pix_mp->colorspace = V4L2_COLORSPACE_DEFAULT;
+		pix_mp->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
+		pix_mp->quantization = V4L2_QUANTIZATION_DEFAULT;
+		pix_mp->xfer_func = V4L2_XFER_FUNC_DEFAULT;
+	} else {
+		pix_mp->colorspace = V4L2_COLORSPACE_JPEG;
+		pix_mp->ycbcr_enc = V4L2_YCBCR_ENC_601;
+		pix_mp->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+		pix_mp->xfer_func = V4L2_XFER_FUNC_SRGB;
+	}
+}
+
 static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
 			   struct v4l2_pix_format_mplane *pix_mp)
 {
 	struct aml_video_fmt *dec_fmt;
 	int i, align;
+	/*
+	 * Judge the OUTPUT side by the format asked for: TRY_FMT gets here
+	 * with the JPEG format while another one is still set.
+	 */
+	bool jpeg = V4L2_TYPE_IS_OUTPUT(type) ?
+		    pix_mp->pixelformat == V4L2_PIX_FMT_JPEG :
+		    aml_vdec_is_jpeg(ctx);
 
 	if (V4L2_TYPE_IS_OUTPUT(type))
 		dec_fmt = &ctx->dec_fmt[AML_FMT_SRC];
@@ -526,6 +567,8 @@ static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
 
 	memset(pix_mp->reserved, 0x0, sizeof(pix_mp->reserved));
 	pix_mp->flags = 0;
+	if (jpeg)
+		vdec_jpeg_colorimetry(type, pix_mp);
 
 	dev_dbg(&ctx->dev->plat_dev->dev,
 		"%s type %d fmt %d num_plane %d sizeimage0 %d sizeimage1 %d\n",
@@ -562,6 +605,12 @@ static int vdec_s_fmt_output(struct aml_vdec_ctx *ctx, struct v4l2_format *f)
 
 	ctx->pix_fmt[AML_FMT_SRC] = *pix_mp;
 
+	if (aml_vdec_is_jpeg(ctx)) {
+		out_fmt = aml_vdec_get_video_fmt(ctx->dev, V4L2_PIX_FMT_YUV420);
+		if (out_fmt)
+			ctx->dec_fmt[AML_FMT_DST] = *out_fmt;
+	}
+
 	/*
 	 * The CAPTURE format follows: the picture size the client gave,
 	 * aligned as the codec's output path needs it, in the current
@@ -590,7 +639,10 @@ static int vdec_s_fmt_capture(struct aml_vdec_ctx *ctx, struct v4l2_format *f)
 	if (vb2_is_busy(vq))
 		return -EBUSY;
 
-	cap_fmt = aml_vdec_get_video_fmt(ctx->dev, pix_mp->pixelformat);
+	/* JPEG decodes to I420 only, whatever the client asks for */
+	cap_fmt = aml_vdec_get_video_fmt(ctx->dev, aml_vdec_is_jpeg(ctx) ?
+					 V4L2_PIX_FMT_YUV420 :
+					 pix_mp->pixelformat);
 	if (cap_fmt)
 		ctx->dec_fmt[AML_FMT_DST] = *cap_fmt;
 	else
