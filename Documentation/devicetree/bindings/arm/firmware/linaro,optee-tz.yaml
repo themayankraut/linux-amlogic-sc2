@@ -22,7 +22,16 @@ properties:
     const: optee
 
   compatible:
-    const: linaro,optee-tz
+    oneOf:
+      - const: linaro,optee-tz
+      - description:
+          The secure OS that Amlogic ships for the SC2, derived from OP-TEE
+          3.8. It advertises dynamic shared memory but cannot use it, and
+          does not load trusted applications until the normal world has
+          reported that it booted.
+        items:
+          - const: amlogic,sc2-optee
+          - const: linaro,optee-tz
 
   interrupts:
     maxItems: 1
