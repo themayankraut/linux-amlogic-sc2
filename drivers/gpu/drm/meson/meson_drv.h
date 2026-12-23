@@ -59,6 +59,8 @@ struct meson_drm {
 	struct clk *tmds_clk;
 	struct clk *vid_pll_div_clk;
 	bool vclk_exclusive;
+	/* The HDMI PLL DCO was moved from the bootloader's to 5.94 GHz */
+	bool hdmi_pll_default;
 
 	struct meson_canvas *canvas;
 	u8 canvas_id_osd1;
@@ -200,6 +202,17 @@ struct meson_drm {
 		unsigned int vrr_lfc_mult;	/* frames per new frame, 0: off */
 		unsigned int vrr_lfc_lines;	/* length of the inserted frames */
 		unsigned int vrr_lfc_frames;	/* inserted frames still to come */
+
+		/*
+		 * The bootloader left ENCP driving HDMI with its boot logo:
+		 * boot_active until the first HDMI modeset, boot_kept when
+		 * that modeset kept the running timing.
+		 */
+		bool boot_active;
+		bool boot_kept;
+		/* Pixel clock (kHz) and bits per component of the boot link */
+		unsigned int boot_clock;
+		unsigned int boot_bpc;
 	} venc;
 
 	struct {

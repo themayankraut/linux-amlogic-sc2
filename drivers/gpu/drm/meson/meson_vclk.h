@@ -29,6 +29,8 @@ meson_vclk_vic_supported_freq(struct meson_drm *priv,
 			      unsigned long long phy_freq,
 			      unsigned long long vclk_freq, unsigned int bpc);
 
+void meson_vclk_hdmi_pll_default(struct meson_drm *priv);
+void meson_vclk_keep_rates(struct meson_drm *priv);
 void meson_vclk_setup(struct meson_drm *priv, unsigned int target,
 		      unsigned long long phy_freq, unsigned long long vclk_freq,
 		      unsigned long long venc_freq, unsigned long long dac_freq,

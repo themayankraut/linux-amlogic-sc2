@@ -6,6 +6,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/clk.h>
 #include <linux/cpufreq.h>
 #include <linux/export.h>
 #include <linux/iopoll.h>
@@ -1424,6 +1425,9 @@ void meson_venc_hdmi_mode_set(struct meson_drm *priv, int vic,
 
 	meson_venc_vrr_reset(priv, NULL, false);
 
+	/* A full modeset ends the bootloader handover */
+	priv->venc.boot_active = false;
+
 	/* Use VENCI for 480i and 576i and double HDMI pixels */
 	if (mode->flags & DRM_MODE_FLAG_DBLCLK) {
 		hdmi_repeat = true;
@@ -2018,6 +2022,215 @@ void meson_venc_hdmi_mode_set(struct meson_drm *priv, int vic,
 }
 EXPORT_SYMBOL_GPL(meson_venc_hdmi_mode_set);
 
+/* HDMI timing read back from ENCP, see meson_venc_hdmi_read_timing() */
+struct meson_venc_hdmi_timing {
+	unsigned int htotal;
+	unsigned int vtotal;
+	unsigned int hdisplay;
+	unsigned int vdisplay;
+	unsigned int hfront;
+	unsigned int hsync;
+	unsigned int vback;
+	unsigned int vsync;
+	bool phsync;
+	bool pvsync;
+	/* Sync inverted in the dither block (deep colour) */
+	bool dith_sync;
+	/* Raw registers, for the log */
+	u32 setting;
+	u32 dith;
+	u32 de_h_begin;
+	u32 de_v_begin;
+	u32 hso_begin;
+	u32 vso_bline;
+};
+
+static unsigned int meson_venc_wrap(int val, unsigned int total)
+{
+	return (val + total) % total;
+}
+
+/*
+ * Read back the timing ENCP sends to the HDMI controller, from the DE and
+ * DVI sync registers set up by meson_venc_hdmi_mode_set() (or by the
+ * bootloader). Only for SC2 and ENCP running as the HDMI source without
+ * pixel repetition (rate fields), otherwise return false.
+ */
+static bool meson_venc_hdmi_read_timing(struct meson_drm *priv,
+					struct meson_venc_hdmi_timing *t)
+{
+	void __iomem *base = priv->io_base;
+	unsigned int de_h_begin, de_h_end, de_v_begin, de_v_end;
+	unsigned int hso_begin, hso_end, vso_bline, vso_eline;
+	unsigned int htotal, vtotal, vs_adjust;
+	u32 setting, dith;
+
+	if (!meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+		return false;
+
+	setting = readl_relaxed(base + _REG(VPU_HDMI_SETTING));
+	dith = readl_relaxed(base + _REG(VPU_HDMI_DITH_CNTL));
+	if (!(readl_relaxed(base + _REG(ENCP_VIDEO_EN)) & 1) ||
+	    (readl_relaxed(base + _REG(ENCI_VIDEO_EN)) & 1) ||
+	    (setting & 0x3) != VPU_HDMI_ENCP_DATA_TO_HDMI ||
+	    (setting & 0xff00))
+		return false;
+
+	htotal = readl_relaxed(base + _REG(ENCP_VIDEO_MAX_PXCNT)) + 1;
+	vtotal = readl_relaxed(base + _REG(ENCP_VIDEO_MAX_LNCNT)) + 1;
+	de_h_begin = readl_relaxed(base + _REG(ENCP_DE_H_BEGIN));
+	de_h_end = readl_relaxed(base + _REG(ENCP_DE_H_END));
+	de_v_begin = readl_relaxed(base + _REG(ENCP_DE_V_BEGIN_EVEN));
+	de_v_end = readl_relaxed(base + _REG(ENCP_DE_V_END_EVEN));
+	hso_begin = readl_relaxed(base + _REG(ENCP_DVI_HSO_BEGIN));
+	hso_end = readl_relaxed(base + _REG(ENCP_DVI_HSO_END));
+	vso_bline = readl_relaxed(base + _REG(ENCP_DVI_VSO_BLINE_EVN));
+	vso_eline = readl_relaxed(base + _REG(ENCP_DVI_VSO_ELINE_EVN));
+
+	if (htotal < 2 || vtotal < 2 || de_h_begin >= htotal ||
+	    de_h_end >= htotal || hso_begin >= htotal || hso_end >= htotal ||
+	    de_v_end <= de_v_begin || de_v_end > vtotal ||
+	    vso_bline >= vtotal || vso_eline >= vtotal)
+		return false;
+
+	/* The vsync starts one line later when the hsync wraps around */
+	vs_adjust = hso_begin < de_h_end;
+
+	t->htotal = htotal;
+	t->vtotal = vtotal;
+	t->hdisplay = meson_venc_wrap(de_h_end - de_h_begin, htotal);
+	t->vdisplay = de_v_end - de_v_begin;
+	t->hfront = meson_venc_wrap(hso_begin - de_h_end, htotal);
+	t->hsync = meson_venc_wrap(hso_end - hso_begin, htotal);
+	t->vsync = meson_venc_wrap(vso_eline - vso_bline, vtotal);
+	t->vback = meson_venc_wrap(de_v_begin - vso_eline - 1 + vs_adjust,
+				   vtotal);
+	/*
+	 * Like Amlogic, the bootloader inverts the syncs in the dither block
+	 * instead of VPU_HDMI_SETTING for deep colour: count both inversions.
+	 */
+	t->phsync = !!(setting & VPU_HDMI_INV_HSYNC) ^ !!(dith & BIT(2));
+	t->pvsync = !!(setting & VPU_HDMI_INV_VSYNC) ^ !!(dith & BIT(3));
+	t->dith_sync = !!(dith & VPU_HDMI_DITH_SYNC_INV);
+	t->setting = setting;
+	t->dith = dith;
+	t->de_h_begin = de_h_begin;
+	t->de_v_begin = de_v_begin;
+	t->hso_begin = hso_begin;
+	t->vso_bline = vso_bline;
+
+	return true;
+}
+
+static bool meson_venc_hdmi_timing_is(const struct meson_venc_hdmi_timing *t,
+				      const struct drm_display_mode *mode)
+{
+	return !(mode->flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLCLK)) &&
+	       mode->htotal == t->htotal &&
+	       mode->vtotal == t->vtotal &&
+	       mode->hdisplay == t->hdisplay &&
+	       mode->vdisplay == t->vdisplay &&
+	       mode->hsync_start - mode->hdisplay == t->hfront &&
+	       mode->hsync_end - mode->hsync_start == t->hsync &&
+	       mode->vtotal - mode->vsync_end == t->vback &&
+	       mode->vsync_end - mode->vsync_start == t->vsync &&
+	       !!(mode->flags & DRM_MODE_FLAG_PHSYNC) == t->phsync &&
+	       !!(mode->flags & DRM_MODE_FLAG_PVSYNC) == t->pvsync;
+}
+
+/*
+ * Check if @mode has the timing (not the clock) of the mode the bootloader
+ * left running, to offer that mode first (see meson_encoder_hdmi.c).
+ */
+bool meson_venc_hdmi_boot_timing_matches(struct meson_drm *priv,
+					 const struct drm_display_mode *mode)
+{
+	struct meson_venc_hdmi_timing t;
+
+	return priv->venc.boot_active &&
+	       meson_venc_hdmi_read_timing(priv, &t) &&
+	       meson_venc_hdmi_timing_is(&t, mode);
+}
+EXPORT_SYMBOL_GPL(meson_venc_hdmi_boot_timing_matches);
+
+/*
+ * Check if @mode, sent with @bpc bits per component, is the mode the
+ * bootloader left running, so that the first modeset can keep the encoder
+ * (and the HDMI link) running instead of stopping and reprogramming it.
+ * The ENCP registers are read again: they must still hold the bootloader
+ * timing, VRR must not have changed the frame length, and the syncs must
+ * be inverted where the modeset for @bpc inverts them (the dither block
+ * for deep colour, VPU_HDMI_SETTING for 8-bit). Only progressive modes
+ * without pixel repetition are compared, everything else takes the full
+ * modeset.
+ */
+bool meson_venc_hdmi_boot_mode_matches(struct meson_drm *priv,
+				       const struct drm_display_mode *mode,
+				       unsigned int bpc)
+{
+	struct meson_venc_hdmi_timing t;
+	unsigned long flags;
+	bool vrr_idle;
+
+	if (!priv->venc.boot_active)
+		return false;
+
+	if (mode->flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLCLK))
+		return false;
+
+	spin_lock_irqsave(&priv->venc.vrr_lock, flags);
+	vrr_idle = !priv->venc.vrr_vtotal && !priv->venc.vrr_vtotal_max &&
+		   !priv->venc.vrr_vso_tail;
+	spin_unlock_irqrestore(&priv->venc.vrr_lock, flags);
+
+	if (!vrr_idle || !meson_venc_hdmi_read_timing(priv, &t)) {
+		dev_info(priv->dev, "Boot ENCP or VRR state changed, full modeset\n");
+		return false;
+	}
+
+	if (!meson_venc_hdmi_timing_is(&t, mode)) {
+		dev_info(priv->dev,
+			 "Mode " DRM_MODE_FMT " differs from the boot mode, full modeset\n",
+			 DRM_MODE_ARG(mode));
+		return false;
+	}
+
+	if (bpc == 10 ? t.setting & (VPU_HDMI_INV_HSYNC | VPU_HDMI_INV_VSYNC) :
+			t.dith_sync) {
+		dev_info(priv->dev,
+			 "Boot syncs inverted for another colour depth than %u-bit, full modeset\n",
+			 bpc);
+		return false;
+	}
+
+	return true;
+}
+EXPORT_SYMBOL_GPL(meson_venc_hdmi_boot_mode_matches);
+
+/*
+ * Keep the ENCP timing programmed by the bootloader, checked by
+ * meson_venc_hdmi_boot_mode_matches(): only select the VIU input and the
+ * output data order, which do not affect the HDMI timing, and reset the
+ * VRR state like a full modeset of a CEA mode does (fixed frame length).
+ */
+void meson_venc_hdmi_keep_boot_mode(struct meson_drm *priv,
+				    unsigned int ycrcb_map)
+{
+	meson_venc_vrr_reset(priv, NULL, false);
+
+	meson_vpp_setup_mux(priv, MESON_VIU_VPP_MUX_ENCP);
+
+	writel_bits_relaxed(0x7 << 5, ycrcb_map,
+			    priv->io_base + _REG(VPU_HDMI_SETTING));
+
+	priv->venc.hdmi_repeat = false;
+	priv->venc.venc_repeat = false;
+	priv->venc.hdmi_use_enci = false;
+	priv->venc.current_mode = MESON_VENC_MODE_HDMI;
+	priv->venc.boot_active = false;
+}
+EXPORT_SYMBOL_GPL(meson_venc_hdmi_keep_boot_mode);
+
 static unsigned short meson_encl_gamma_table[256] = {
 	0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60,
 	64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124,
@@ -2428,8 +2641,41 @@ void meson_venc_disable_vsync(struct meson_drm *priv)
 	writel_relaxed(0, priv->io_base + _REG(VENC_INTCTRL));
 }
 
+/*
+ * The SC2 bootloader shows its boot logo through ENCP and HDMI: leave ENCP
+ * running when its timing reads back sane, so that the first modeset can
+ * keep it (see meson_venc_hdmi_boot_mode_matches()).
+ */
+static bool meson_venc_hdmi_boot_running(struct meson_drm *priv)
+{
+	struct meson_venc_hdmi_timing t;
+
+	if (!meson_venc_hdmi_read_timing(priv, &t))
+		return false;
+
+	priv->venc.boot_clock = DIV_ROUND_CLOSEST(clk_get_rate(priv->venc_clk),
+						  1000);
+
+	dev_info(priv->dev,
+		 "Boot mode %ux%u total %ux%u hfp %u hs %u vbp %u vs %u %chsync %cvsync %u kHz kept running\n",
+		 t.hdisplay, t.vdisplay, t.htotal, t.vtotal, t.hfront, t.hsync,
+		 t.vback, t.vsync, t.phsync ? '+' : '-', t.pvsync ? '+' : '-',
+		 priv->venc.boot_clock);
+	dev_info(priv->dev,
+		 "Boot ENCP raw: hdmi_setting %#x dith_cntl %#x de_h %u+%u de_v %u+%u hso %u+%u vso %u+%u\n",
+		 t.setting, t.dith, t.de_h_begin, t.hdisplay, t.de_v_begin,
+		 t.vdisplay, t.hso_begin, t.hsync, t.vso_bline, t.vsync);
+
+	return true;
+}
+
 void meson_venc_init(struct meson_drm *priv)
 {
+	priv->venc.boot_clock = 0;
+	priv->venc.boot_bpc = 0;
+	priv->venc.boot_active = meson_venc_hdmi_boot_running(priv);
+	priv->venc.boot_kept = false;
+
 	/* Disable CVBS VDAC */
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A)) {
 		regmap_write(priv->hhi, HHI_VDAC_CNTL0_G12A, 0);
@@ -2446,14 +2692,14 @@ void meson_venc_init(struct meson_drm *priv)
 	if (priv->hhi)
 		regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, 0);
 
-	/* Disable HDMI */
-	writel_bits_relaxed(VPU_HDMI_ENCI_DATA_TO_HDMI |
-			    VPU_HDMI_ENCP_DATA_TO_HDMI, 0,
-			    priv->io_base + _REG(VPU_HDMI_SETTING));
-
-	/* Disable all encoders */
-	writel_relaxed(0, priv->io_base + _REG(ENCI_VIDEO_EN));
-	writel_relaxed(0, priv->io_base + _REG(ENCP_VIDEO_EN));
+	/* Disable HDMI and all encoders, unless ENCP drives the boot logo */
+	if (!priv->venc.boot_active) {
+		writel_bits_relaxed(VPU_HDMI_ENCI_DATA_TO_HDMI |
+				    VPU_HDMI_ENCP_DATA_TO_HDMI, 0,
+				    priv->io_base + _REG(VPU_HDMI_SETTING));
+		writel_relaxed(0, priv->io_base + _REG(ENCI_VIDEO_EN));
+		writel_relaxed(0, priv->io_base + _REG(ENCP_VIDEO_EN));
+	}
 	writel_relaxed(0, priv->io_base + _REG(ENCL_VIDEO_EN));
 
 	/* Disable VSync IRQ */

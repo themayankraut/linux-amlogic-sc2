@@ -67,6 +67,13 @@ void meson_venc_hdmi_mode_set(struct meson_drm *priv, int vic,
 			      unsigned int ycrcb_map,
 			      bool yuv420_mode,
 			      const struct drm_display_mode *mode);
+bool meson_venc_hdmi_boot_timing_matches(struct meson_drm *priv,
+					 const struct drm_display_mode *mode);
+bool meson_venc_hdmi_boot_mode_matches(struct meson_drm *priv,
+				       const struct drm_display_mode *mode,
+				       unsigned int bpc);
+void meson_venc_hdmi_keep_boot_mode(struct meson_drm *priv,
+				    unsigned int ycrcb_map);
 void meson_venc_mipi_dsi_mode_set(struct meson_drm *priv,
 				  const struct drm_display_mode *mode);
 unsigned int meson_venci_get_field(struct meson_drm *priv);

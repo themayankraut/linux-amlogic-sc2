@@ -6,6 +6,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/export.h>
 
 #include <drm/drm_print.h>
@@ -1178,6 +1179,73 @@ static void meson_vclk_setup_ccf(struct meson_drm *priv, unsigned int target,
 			 clk_get_rate(priv->hdmi_tx_clk),
 			 phy_freq, venc_freq, hdmi_freq);
 }
+
+/*
+ * Run the SC2 HDMI PLL DCO at 5.94 GHz like Amlogic, so that the modes are
+ * made with the /2 and /4 output dividers: from a DCO left at another rate
+ * by the bootloader, the dividers keep /1 when the DCO already gives the
+ * rate (1080p120 then ran from 2.97 GHz and the sink rejected it). Done
+ * once, at probe or, while the boot logo link runs from that PLL, on the
+ * first modeset that does not keep it.
+ */
+void meson_vclk_hdmi_pll_default(struct meson_drm *priv)
+{
+	struct clk *clk = priv->tmds_clk;
+	int ret;
+
+	while (clk && strcmp(__clk_get_name(clk), "hdmi_pll_dco"))
+		clk = clk_get_parent(clk);
+
+	if (!clk) {
+		dev_warn(priv->dev, "HDMI PLL DCO not found\n");
+		return;
+	}
+
+	if (priv->vclk_exclusive) {
+		clk_rate_exclusive_put(priv->venc_clk);
+		clk_rate_exclusive_put(priv->tmds_clk);
+		if (priv->vid_pll_div_clk)
+			clk_rate_exclusive_put(priv->vid_pll_div_clk);
+		priv->vclk_exclusive = false;
+	}
+
+	ret = clk_set_rate(clk, 5940000000UL);
+	if (ret)
+		dev_warn(priv->dev, "Failed to set the HDMI PLL DCO: %d\n", ret);
+	else
+		priv->hdmi_pll_default = true;
+}
+EXPORT_SYMBOL_GPL(meson_vclk_hdmi_pll_default);
+
+/*
+ * Keep the video clocks of the bootloader's link as they are, protected
+ * like meson_vclk_setup_ccf() protects the rates it sets, until the next
+ * modeset sets them.
+ */
+void meson_vclk_keep_rates(struct meson_drm *priv)
+{
+	if (priv->vclk_exclusive)
+		return;
+
+	if (clk_rate_exclusive_get(priv->tmds_clk))
+		return;
+
+	if (priv->vid_pll_div_clk &&
+	    clk_rate_exclusive_get(priv->vid_pll_div_clk)) {
+		clk_rate_exclusive_put(priv->tmds_clk);
+		return;
+	}
+
+	if (clk_rate_exclusive_get(priv->venc_clk)) {
+		if (priv->vid_pll_div_clk)
+			clk_rate_exclusive_put(priv->vid_pll_div_clk);
+		clk_rate_exclusive_put(priv->tmds_clk);
+		return;
+	}
+
+	priv->vclk_exclusive = true;
+}
+EXPORT_SYMBOL_GPL(meson_vclk_keep_rates);
 
 void meson_vclk_setup(struct meson_drm *priv, unsigned int target,
 		      unsigned long long phy_freq, unsigned long long vclk_freq,

@@ -40,6 +40,7 @@
 #include "meson_viu.h"
 #include "meson_vpp.h"
 #include "meson_rdma.h"
+#include "meson_vclk.h"
 
 #define DRIVER_NAME "meson"
 #define DRIVER_DESC "Amlogic Meson DRM driver"
@@ -363,6 +364,10 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	meson_vpu_init(priv);
 	spin_lock_init(&priv->venc.vrr_lock);
 	meson_venc_init(priv);
+	/* Keep the bootloader's HDMI PLL while its boot logo link runs */
+	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2) &&
+	    !priv->venc.boot_active)
+		meson_vclk_hdmi_pll_default(priv);
 	meson_vpp_init(priv);
 	meson_viu_init(priv);
 	if (priv->afbcd.ops) {

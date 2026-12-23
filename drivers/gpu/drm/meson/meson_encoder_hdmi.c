@@ -53,6 +53,8 @@ struct meson_encoder_hdmi {
 				      struct drm_atomic_commit *state);
 	struct delayed_work edid_retry_work;
 	unsigned int edid_retries;
+	/* max bpc of a new connector state: 8, or the boot link's 10 */
+	unsigned int default_bpc;
 	/* FreeSync refresh range of the sink in Hz, 0 when it has none */
 	unsigned int vrr_min_vfreq;
 	unsigned int vrr_max_vfreq;
@@ -151,7 +153,9 @@ meson_encoder_hdmi_check_freqs(struct meson_drm *priv,
 /*
  * Without an explicit request, keep 8 bits per component, as before deep
  * colour was supported: amdgpu does the same. A client that wants deep
- * colour, typically for HDR, raises the max bpc property.
+ * colour, typically for HDR, raises the max bpc property. When the
+ * bootloader drives the sink in 10-bit, start at 10 so that the first
+ * modeset can keep its link (see meson_encoder_hdmi_keep_boot_mode()).
  */
 static struct drm_connector_state *
 meson_encoder_hdmi_connector_create_state(struct drm_connector *connector)
@@ -163,7 +167,7 @@ meson_encoder_hdmi_connector_create_state(struct drm_connector *connector)
 
 	state = encoder_hdmi->connector_create_state(connector);
 	if (!IS_ERR(state))
-		state->max_requested_bpc = 8;
+		state->max_requested_bpc = encoder_hdmi->default_bpc ?: 8;
 
 	return state;
 }
@@ -242,6 +246,64 @@ static void meson_encoder_hdmi_update_vrr_capable(struct meson_encoder_hdmi *enc
 	drm_connector_set_vrr_capable_property(connector, max_vfreq != 0);
 }
 
+/*
+ * Until the first modeset, offer the mode the bootloader runs first, as
+ * the preferred mode, so that the fbdev console (and a client that takes
+ * the preferred mode) sets it and the link can be kept. The bootloader may
+ * run the 1000/1001 rate of a CEA mode (frac_rate_policy) that the EDID
+ * only lists at the integer rate: add that variant then, if valid.
+ */
+static void meson_encoder_hdmi_prefer_boot_mode(struct meson_encoder_hdmi *encoder_hdmi,
+						struct drm_connector *connector)
+{
+	struct meson_drm *priv = encoder_hdmi->priv;
+	unsigned int clock = priv->venc.boot_clock;
+	struct drm_display_mode *mode, *boot = NULL, *alt = NULL;
+
+	if (!priv->venc.boot_active || !clock ||
+	    connector->cmdline_mode.specified)
+		return;
+
+	list_for_each_entry(mode, &connector->modes, head) {
+		if (!meson_venc_hdmi_boot_timing_matches(priv, mode))
+			continue;
+		if (abs(mode->clock - (int)clock) <= clock / 2000) {
+			boot = mode;
+			break;
+		}
+		if (!alt && drm_match_cea_mode(mode) &&
+		    abs(DIV_ROUND_CLOSEST(mode->clock * 1000, 1001) - (int)clock) <=
+		    clock / 2000)
+			alt = mode;
+	}
+
+	if (!boot && alt) {
+		boot = drm_mode_duplicate(connector->dev, alt);
+		if (!boot)
+			return;
+		boot->clock = DIV_ROUND_CLOSEST(alt->clock * 1000, 1001);
+		boot->type &= ~DRM_MODE_TYPE_PREFERRED;
+		if (drm_bridge_chain_mode_valid(&encoder_hdmi->bridge,
+						&connector->display_info,
+						boot) != MODE_OK) {
+			drm_mode_destroy(connector->dev, boot);
+			return;
+		}
+		list_add(&boot->head, &connector->modes);
+	}
+
+	if (!boot)
+		return;
+
+	list_for_each_entry(mode, &connector->modes, head)
+		mode->type &= ~DRM_MODE_TYPE_PREFERRED;
+	boot->type |= DRM_MODE_TYPE_PREFERRED;
+	list_move(&boot->head, &connector->modes);
+
+	dev_info(priv->dev, "Preferring the boot mode " DRM_MODE_FMT "\n",
+		 DRM_MODE_ARG(boot));
+}
+
 static int meson_encoder_hdmi_fill_modes(struct drm_connector *connector,
 					 u32 max_x, u32 max_y)
 {
@@ -254,6 +316,10 @@ static int meson_encoder_hdmi_fill_modes(struct drm_connector *connector,
 	count = drm_helper_probe_single_connector_modes(connector, max_x, max_y);
 
 	meson_encoder_hdmi_update_vrr_capable(encoder_hdmi, connector);
+
+	if (connector->status == connector_status_connected &&
+	    connector->edid_blob_ptr)
+		meson_encoder_hdmi_prefer_boot_mode(encoder_hdmi, connector);
 
 	if (connector->status != connector_status_connected ||
 	    connector->edid_blob_ptr) {
@@ -369,6 +435,104 @@ static void meson_encoder_hdmi_set_vclk(struct meson_encoder_hdmi *encoder_hdmi,
 			 freqs.venc, freqs.hdmi, priv->venc.hdmi_use_enci, bpc);
 }
 
+/*
+ * A kept boot link may run its clocks a little off the mode's exact rates
+ * (the bootloader's 1000/1001 PLL setting): 500 ppm, well below the 1000
+ * ppm between a CEA rate and its 1000/1001 variant.
+ */
+#define MESON_HDMI_KEEP_CLK_PPM		500
+
+static bool meson_encoder_hdmi_clk_at(struct clk *clk, unsigned long long rate)
+{
+	u64 cur = clk_get_rate(clk);
+
+	return abs_diff(cur, (u64)rate) * 1000000 <=
+	       (u64)rate * MESON_HDMI_KEEP_CLK_PPM;
+}
+
+/*
+ * The first modeset can keep the HDMI link of the boot logo running when it
+ * sets the mode the bootloader runs, in its colour depth (8 or 10 bits):
+ * - 4:4:4 at that depth into and out of dw-hdmi (RGB or YCbCr out: the
+ *   TMDS rate is the same), no 4:2:2 or 4:2:0,
+ * - no VRR, HDR metadata or other colorimetry,
+ * - a CEA mode without pixel repetition or scrambling,
+ * - the video clocks already run at the mode's rates, so that nothing has
+ *   to be set (the bootloader may use other dividers or a 1000/1001 PLL
+ *   setting that the clock framework would round differently).
+ * Every other case takes the full modeset.
+ */
+static bool meson_encoder_hdmi_keep_boot_mode(struct meson_encoder_hdmi *encoder_hdmi,
+					      const struct drm_crtc_state *crtc_state,
+					      const struct drm_connector_state *conn_state,
+					      u32 tmds_fmt, int vic)
+{
+	const struct drm_display_mode *mode = &crtc_state->adjusted_mode;
+	struct meson_drm *priv = encoder_hdmi->priv;
+	unsigned int bpc = priv->venc.boot_bpc;
+	struct meson_encoder_hdmi_freqs freqs;
+	bool fmt_ok;
+
+	if (!priv->venc.boot_active)
+		return false;
+
+	if (bpc == 10)
+		fmt_ok = encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_YUV10_1X30 &&
+			 (tmds_fmt == MEDIA_BUS_FMT_YUV10_1X30 ||
+			  tmds_fmt == MEDIA_BUS_FMT_RGB101010_1X30);
+	else
+		fmt_ok = bpc == 8 &&
+			 encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_YUV8_1X24 &&
+			 (tmds_fmt == MEDIA_BUS_FMT_YUV8_1X24 ||
+			  tmds_fmt == MEDIA_BUS_FMT_RGB888_1X24);
+
+	if (!fmt_ok || crtc_state->vrr_enabled ||
+	    conn_state->hdr_output_metadata ||
+	    conn_state->colorspace != DRM_MODE_COLORIMETRY_DEFAULT) {
+		dev_info(priv->dev,
+			 "Boot mode not kept: boot %u-bit, format %#lx -> %#x, vrr %d, hdr %d, colorspace %u\n",
+			 bpc, encoder_hdmi->output_bus_fmt, tmds_fmt,
+			 crtc_state->vrr_enabled, !!conn_state->hdr_output_metadata,
+			 conn_state->colorspace);
+		return false;
+	}
+
+	if (!vic || meson_venc_hdmi_venc_repeat(vic) || mode->clock > 340000 ||
+	    !meson_venc_hdmi_boot_mode_matches(priv, mode, bpc))
+		return false;
+
+	meson_encoder_hdmi_get_freqs(mode, vic, false, bpc, &freqs);
+
+	/*
+	 * Only the clocks the link depends on: the PHY (TMDS), the encoder
+	 * and the HDMI TX pixel clock. The bootloader may divide the PLL
+	 * differently in between (10-bit: PLL / 2 / 6.25 into the video
+	 * clock, where the driver plans PLL / 6.25 and a later / 2).
+	 */
+	if (!meson_encoder_hdmi_clk_at(priv->tmds_clk, freqs.phy) ||
+	    !meson_encoder_hdmi_clk_at(priv->venc_clk, freqs.venc) ||
+	    !meson_encoder_hdmi_clk_at(priv->hdmi_tx_clk, freqs.hdmi)) {
+		dev_info(priv->dev,
+			 "Boot video clocks tmds/venc/hdmi_tx %lu/%lu/%lu Hz (vid_pll_div %lu) differ from %llu/%llu/%llu by more than %u ppm, full modeset\n",
+			 clk_get_rate(priv->tmds_clk),
+			 clk_get_rate(priv->venc_clk),
+			 clk_get_rate(priv->hdmi_tx_clk),
+			 priv->vid_pll_div_clk ?
+			 clk_get_rate(priv->vid_pll_div_clk) : 0,
+			 freqs.phy, freqs.venc, freqs.hdmi,
+			 MESON_HDMI_KEEP_CLK_PPM);
+		return false;
+	}
+
+	dev_info(priv->dev,
+		 "Boot video clocks tmds/venc/hdmi_tx %lu/%lu/%lu Hz (vid_pll_div %lu) kept as they are\n",
+		 clk_get_rate(priv->tmds_clk), clk_get_rate(priv->venc_clk),
+		 clk_get_rate(priv->hdmi_tx_clk),
+		 priv->vid_pll_div_clk ? clk_get_rate(priv->vid_pll_div_clk) : 0);
+
+	return true;
+}
+
 static enum drm_mode_status meson_encoder_hdmi_mode_valid(struct drm_bridge *bridge,
 					const struct drm_display_info *display_info,
 					const struct drm_display_mode *mode)
@@ -448,7 +612,9 @@ static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
 	struct drm_connector *connector;
 	bool yuv420_mode = false;
 	unsigned int tmds_bpc = 8;
+	u32 tmds_fmt = 0;
 	u32 fmt_ctrl;
+	bool keep;
 	int vic;
 
 	connector = drm_atomic_get_new_connector_for_encoder(state, bridge->encoder);
@@ -481,14 +647,37 @@ static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
 	 * input: 10-bit YCbCr 4:4:4 in, 4:2:2 out runs at the 8-bit rate.
 	 */
 	next_state = drm_atomic_get_new_bridge_state(state, bridge->next_bridge);
-	if (next_state)
-		tmds_bpc = meson_encoder_hdmi_bus_fmt_bpc(next_state->output_bus_cfg.format);
+	if (next_state) {
+		tmds_fmt = next_state->output_bus_cfg.format;
+		tmds_bpc = meson_encoder_hdmi_bus_fmt_bpc(tmds_fmt);
+	}
 
-	/* VENC + VENC-DVI Mode setup */
-	meson_venc_hdmi_mode_set(priv, vic, ycrcb_map, yuv420_mode, mode);
+	/* VENC + VENC-DVI Mode setup, or keep the running boot mode */
+	keep = meson_encoder_hdmi_keep_boot_mode(encoder_hdmi, crtc_state,
+						 conn_state, tmds_fmt, vic);
+	if (keep)
+		meson_venc_hdmi_keep_boot_mode(priv, ycrcb_map);
+	else
+		meson_venc_hdmi_mode_set(priv, vic, ycrcb_map, yuv420_mode,
+					 mode);
+	priv->venc.boot_active = false;
+	priv->venc.boot_kept = keep;
 
-	/* VCLK Set clock */
-	meson_encoder_hdmi_set_vclk(encoder_hdmi, mode, tmds_bpc);
+	/*
+	 * VCLK Set clock: the kept boot link already runs at the mode's
+	 * rates, only protect them from other users like a modeset does,
+	 * without setting them (a retune of the PLL can drop the link).
+	 * Otherwise, first move the HDMI PLL to the DCO the driver
+	 * uses if the bootloader's setting was kept until now.
+	 */
+	if (keep) {
+		meson_vclk_keep_rates(priv);
+	} else {
+		if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2) &&
+		    !priv->hdmi_pll_default)
+			meson_vclk_hdmi_pll_default(priv);
+		meson_encoder_hdmi_set_vclk(encoder_hdmi, mode, tmds_bpc);
+	}
 
 	if (yuv420_mode)
 		/* Setup YUV420 to HDMI-TX, no 10bit diphering */
@@ -503,8 +692,15 @@ static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
 	if (meson_encoder_hdmi_has_dith(priv)) {
 		u32 hdmi_setting = readl_relaxed(priv->io_base +
 						 _REG(VPU_HDMI_SETTING));
-		u32 sync_inv = hdmi_setting &
-			       (VPU_HDMI_INV_HSYNC | VPU_HDMI_INV_VSYNC);
+		/*
+		 * The inversion meson_venc_hdmi_mode_set() puts in
+		 * VPU_HDMI_SETTING, from the mode: a kept boot link has its
+		 * syncs in the dither block already for 10-bit.
+		 */
+		u32 sync_inv = (mode->flags & DRM_MODE_FLAG_PHSYNC ?
+				VPU_HDMI_INV_HSYNC : 0) |
+			       (mode->flags & DRM_MODE_FLAG_PVSYNC ?
+				VPU_HDMI_INV_VSYNC : 0);
 
 		/*
 		 * Program the dither block fully, whatever the bootloader left
@@ -537,7 +733,10 @@ static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
 
 	dev_dbg(priv->dev, "%s\n", priv->venc.hdmi_use_enci ? "VENCI" : "VENCP");
 
-	if (priv->venc.hdmi_use_enci)
+	if (keep)
+		dev_info(priv->dev, "Keeping the boot mode " DRM_MODE_FMT "\n",
+			 DRM_MODE_ARG(mode));
+	else if (priv->venc.hdmi_use_enci)
 		writel_relaxed(1, priv->io_base + _REG(ENCI_VIDEO_EN));
 	else
 		writel_relaxed(1, priv->io_base + _REG(ENCP_VIDEO_EN));
@@ -556,6 +755,9 @@ static void meson_encoder_hdmi_atomic_disable(struct drm_bridge *bridge,
 
 	writel_relaxed(0, priv->io_base + _REG(ENCI_VIDEO_EN));
 	writel_relaxed(0, priv->io_base + _REG(ENCP_VIDEO_EN));
+
+	priv->venc.boot_active = false;
+	priv->venc.boot_kept = false;
 }
 
 static const u32 meson_encoder_hdmi_out_bus_fmts[] = {
@@ -940,11 +1142,17 @@ int meson_encoder_hdmi_probe(struct meson_drm *priv)
 			drm_connector_attach_colorspace_property(meson_encoder_hdmi->connector);
 	}
 
-	/* SC2 can send 10-bit, 8-bit stays the default (see create_state) */
+	/*
+	 * SC2 can send 10-bit, 8-bit stays the default unless the boot logo
+	 * link is 10-bit (see create_state)
+	 */
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2)) {
 		drm_connector_attach_max_bpc_property(meson_encoder_hdmi->connector,
 						      8, 10);
-		meson_encoder_hdmi->connector->state->max_requested_bpc = 8;
+		meson_encoder_hdmi->default_bpc =
+			priv->venc.boot_active && priv->venc.boot_bpc == 10 ? 10 : 8;
+		meson_encoder_hdmi->connector->state->max_requested_bpc =
+			meson_encoder_hdmi->default_bpc;
 	} else {
 		drm_connector_attach_max_bpc_property(meson_encoder_hdmi->connector,
 						      8, 8);
