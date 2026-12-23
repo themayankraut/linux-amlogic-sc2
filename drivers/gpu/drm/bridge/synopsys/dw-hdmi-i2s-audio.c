@@ -12,6 +12,7 @@
 #include <drm/bridge/dw_hdmi.h>
 #include <drm/drm_crtc.h>
 
+#include <sound/asoundef.h>
 #include <sound/hdmi-codec.h>
 
 #include "dw-hdmi.h"
@@ -42,6 +43,7 @@ static int dw_hdmi_i2s_hw_params(struct device *dev, void *data,
 	struct dw_hdmi *hdmi = audio->hdmi;
 	u8 conf0 = 0;
 	u8 conf1 = 0;
+	u8 conf2;
 	u8 inputclkfs = 0;
 
 	/* it cares I2S only */
@@ -101,12 +103,23 @@ static int dw_hdmi_i2s_hw_params(struct device *dev, void *data,
 		return -EINVAL;
 	}
 
+	/*
+	 * IEC 61937 data bursts (AC-3, E-AC-3, DTS, ...) are sent as non
+	 * linear PCM, so that the sink does not play them as audio samples.
+	 * Leave the other AUD_CONF2 bits as they are for linear PCM.
+	 */
+	conf2 = hdmi_read(audio, HDMI_AUD_CONF2);
+	conf2 &= ~(HDMI_AUD_CONF2_HBR | HDMI_AUD_CONF2_NLPCM);
+	if (hparms->iec.status[0] & IEC958_AES0_NONAUDIO)
+		conf2 |= HDMI_AUD_CONF2_NLPCM;
+
 	dw_hdmi_set_sample_rate(hdmi, hparms->sample_rate);
 	dw_hdmi_set_channel_status(hdmi, hparms->iec.status);
 	dw_hdmi_set_channel_count(hdmi, hparms->channels);
 	dw_hdmi_set_channel_allocation(hdmi, hparms->cea.channel_allocation);
 
 	hdmi_write(audio, inputclkfs, HDMI_AUD_INPUTCLKFS);
+	hdmi_write(audio, conf2, HDMI_AUD_CONF2);
 	hdmi_write(audio, conf0, HDMI_AUD_CONF0);
 	hdmi_write(audio, conf1, HDMI_AUD_CONF1);
 
