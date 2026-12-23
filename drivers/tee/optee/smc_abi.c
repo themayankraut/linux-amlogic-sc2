@@ -20,6 +20,7 @@
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/rpmb.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -1726,6 +1727,9 @@ static int optee_protmem_pool_init(struct optee *optee)
 	return rc;
 }
 
+/* Secure OSes that differ from the reference implementation */
+#define OPTEE_QUIRK_NO_DYNAMIC_SHM		BIT(0)
+
 static int optee_probe(struct platform_device *pdev)
 {
 	optee_invoke_fn *invoke_fn;
@@ -1738,8 +1742,11 @@ static int optee_probe(struct platform_device *pdev)
 	struct tee_context *ctx;
 	u32 max_notif_value;
 	u32 arg_cache_flags;
+	unsigned long quirks;
 	u32 sec_caps;
 	int rc;
+
+	quirks = (unsigned long)device_get_match_data(&pdev->dev);
 
 	invoke_fn = get_invoke_func(&pdev->dev);
 	if (IS_ERR(invoke_fn))
@@ -1765,6 +1772,18 @@ static int optee_probe(struct platform_device *pdev)
 					     &rpc_param_count)) {
 		pr_warn("capabilities mismatch\n");
 		return -EINVAL;
+	}
+
+	/*
+	 * A secure OS that advertises dynamic shared memory without being
+	 * able to use it rejects every registered buffer.  Use its reserved
+	 * shared memory instead, and keep registration from user space too.
+	 */
+	if ((quirks & OPTEE_QUIRK_NO_DYNAMIC_SHM) &&
+	    (sec_caps & OPTEE_SMC_SEC_CAP_DYNAMIC_SHM) &&
+	    (sec_caps & OPTEE_SMC_SEC_CAP_HAVE_RESERVED_SHM)) {
+		pr_info("dynamic shared memory not usable, using reserved shared memory\n");
+		sec_caps &= ~OPTEE_SMC_SEC_CAP_DYNAMIC_SHM;
 	}
 
 	/*
@@ -1956,6 +1975,10 @@ err_free_shm_pool:
 
 static const struct of_device_id optee_dt_match[] = {
 	{ .compatible = "linaro,optee-tz" },
+	{
+		.compatible = "amlogic,sc2-optee",
+		.data = (void *)OPTEE_QUIRK_NO_DYNAMIC_SHM,
+	},
 	{},
 };
 MODULE_DEVICE_TABLE(of, optee_dt_match);
