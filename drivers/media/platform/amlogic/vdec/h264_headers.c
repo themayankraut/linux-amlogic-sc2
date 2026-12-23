@@ -131,7 +131,9 @@ int aml_h264_build_sps(u8 *out, size_t out_size,
 	int i;
 
 	bw_bits(&bw, sps->profile_idc, 8);
-	bw_bits(&bw, sps->constraint_set_flags, 6);
+	/* V4L2 keeps constraint_set0_flag in bit 0; the bitstream sends it first. */
+	for (i = 0; i < 6; i++)
+		bw_bit(&bw, !!(sps->constraint_set_flags & BIT(i)));
 	bw_bits(&bw, 0, 2);			/* reserved_zero_2bits */
 	bw_bits(&bw, sps->level_idc, 8);
 	bw_ue(&bw, sps->seq_parameter_set_id);
