@@ -716,6 +716,8 @@ static void vp9_reset_refs(void)
  */
 static dma_addr_t vp9_dw_target_y, vp9_dw_target_c;
 static size_t vp9_dw_target_size;
+/* The CAPTURE format's size, which the picture has to fit for a direct write */
+static u32 vp9_dw_target_w, vp9_dw_target_h;
 
 /* Profile 2: 10-bit.  The double write still lays down rounded NV12. */
 static bool vp9_ten_bit;
@@ -1250,10 +1252,11 @@ int aml_vp9_config_picture(struct aml_vdec_hw *hw)
 
 	/* ---- config_sao_hw() ---- */
 	if (vp9_dw_target_y) {
-		if ((size_t)width * height * 3 / 2 > vp9_dw_target_size) {
+		if ((size_t)width * height * 3 / 2 > vp9_dw_target_size ||
+		    width > vp9_dw_target_w || height > vp9_dw_target_h) {
 			dev_err(hw->dev,
-				"vp9: %ux%u does not fit the %zu byte capture buffer\n",
-				width, height, vp9_dw_target_size);
+				"vp9: %ux%u does not fit the %ux%u capture buffer\n",
+				width, height, vp9_dw_target_w, vp9_dw_target_h);
 			return -EINVAL;
 		}
 		dw_y = vp9_dw_target_y;
@@ -1585,6 +1588,8 @@ static void vp9_set_dw_target(struct aml_vdec_ctx *ctx)
 	vp9_dw_target_y = vb2_dma_contig_plane_dma_addr(vb, 0);
 	if (!vp9_dw_target_y)
 		return;
+	vp9_dw_target_w = pf->width;
+	vp9_dw_target_h = pf->height;
 	if (vb->num_planes >= 2) {
 		vp9_dw_target_c = vb2_dma_contig_plane_dma_addr(vb, 1);
 		vp9_dw_target_size = vb2_plane_size(vb, 0) +
@@ -1610,7 +1615,7 @@ static void vp9_copy_out(struct aml_vp9_ctx *vp9, struct vb2_v4l2_buffer *dst)
 	int slot = vp9_out_slot;
 	const u8 *src;
 	u8 *y, *c;
-	u32 row, w, h;
+	u32 row, w, h, sw, sh;
 
 	if (slot < 0)
 		return;
@@ -1636,6 +1641,10 @@ static void vp9_copy_out(struct aml_vp9_ctx *vp9, struct vb2_v4l2_buffer *dst)
 
 	w = vp9_slots[slot].width;
 	h = vp9_slots[slot].height;
+	sw = w;
+	sh = h;
+	w = min(w, dst_stride);
+	h = min(h, dst_h);
 	y = vb2_plane_vaddr(vb, 0);
 	if (!y)
 		return;
@@ -1645,10 +1654,10 @@ static void vp9_copy_out(struct aml_vp9_ctx *vp9, struct vb2_v4l2_buffer *dst)
 		return;
 
 	for (row = 0; row < h; row++)
-		memcpy(y + (size_t)row * dst_stride, src + (size_t)row * w, w);
+		memcpy(y + (size_t)row * dst_stride, src + (size_t)row * sw, w);
 	for (row = 0; row < h / 2; row++)
 		memcpy(c + (size_t)row * dst_stride,
-		       src + (size_t)(h + row) * w, w);
+		       src + (size_t)(sh + row) * sw, w);
 	aml_vdec_dst_cpu_written(vp9->hw->dev, vb);
 
 	if (vb->num_planes >= 2) {

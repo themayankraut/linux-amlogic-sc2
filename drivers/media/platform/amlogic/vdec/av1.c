@@ -226,6 +226,8 @@ static dma_addr_t av1_dw_target_y, av1_dw_target_c;
 
 /* Bytes the hardware may write at av1_dw_target_y, the CAPTURE buffer size. */
 static size_t av1_dw_target_size;
+/* The CAPTURE format's size, which the picture has to fit for a direct write */
+static u32 av1_dw_target_w, av1_dw_target_h;
 /* AV1 keeps eight reference slots; each names one of our picture slots. */
 static int av1_ref_slot[8];
 static u32 av1_pending_refresh;
@@ -2196,10 +2198,11 @@ int aml_av1_config_picture(struct aml_vdec_hw *hw)
 		 * buffer behind the address.  A stream larger than the
 		 * negotiated format would run off the end.
 		 */
-		if ((size_t)width * height * 3 / 2 > av1_dw_target_size) {
+		if ((size_t)width * height * 3 / 2 > av1_dw_target_size ||
+		    width > av1_dw_target_w || height > av1_dw_target_h) {
 			dev_err(hw->dev,
-				"av1: %ux%u does not fit the %zu byte capture buffer\n",
-				width, height, av1_dw_target_size);
+				"av1: %ux%u does not fit the %ux%u capture buffer\n",
+				width, height, av1_dw_target_w, av1_dw_target_h);
 			return -EINVAL;
 		}
 		dw_y = av1_dw_target_y;
@@ -2700,9 +2703,11 @@ static void av1_copy_out(struct aml_av1_ctx *av1, struct vb2_v4l2_buffer *dst)
 	struct v4l2_pix_format_mplane *pf =
 		&av1->v4l2_ctx->pix_fmt[AML_FMT_DST];
 	struct vb2_buffer *vb = &dst->vb2_buf;
-	u32 w = av1_ws.dw_width, h = av1_ws.dw_height;
-	u32 dst_stride = pf->plane_fmt[0].bytesperline ? : w;
-	u32 dst_h = pf->height ? : h;
+	u32 sw = av1_ws.dw_width, sh = av1_ws.dw_height;
+	u32 dst_stride = pf->plane_fmt[0].bytesperline ? : sw;
+	u32 dst_h = pf->height ? : sh;
+	/* The source is sw x sh; copy what fits the capture buffer. */
+	u32 w = min(sw, dst_stride), h = min(sh, dst_h);
 	const u8 *src;
 	u8 *y, *c;
 	u32 row;
@@ -2747,9 +2752,9 @@ static void av1_copy_out(struct aml_av1_ctx *av1, struct vb2_v4l2_buffer *dst)
 		return;
 
 	for (row = 0; row < h; row++)
-		memcpy(y + row * dst_stride, src + row * w, w);
+		memcpy(y + row * dst_stride, src + row * sw, w);
 	for (row = 0; row < h / 2; row++)
-		memcpy(c + row * dst_stride, src + w * h + row * w, w);
+		memcpy(c + row * dst_stride, src + sw * sh + row * sw, w);
 	aml_vdec_dst_cpu_written(av1->hw->dev, vb);
 
 	if (vb->num_planes >= 2) {
@@ -2968,6 +2973,8 @@ static void av1_set_dw_target(struct aml_vdec_ctx *ctx)
 	av1_dw_target_y = vb2_dma_contig_plane_dma_addr(vb, 0);
 	if (!av1_dw_target_y)
 		return;
+	av1_dw_target_w = pf->width;
+	av1_dw_target_h = pf->height;
 	if (vb->num_planes >= 2) {
 		av1_dw_target_c = vb2_dma_contig_plane_dma_addr(vb, 1);
 		av1_dw_target_size = vb2_plane_size(vb, 0) +

@@ -458,6 +458,8 @@ static u32 vdec_cap_height_align(struct aml_vdec_ctx *ctx)
 {
 	switch (ctx->dec_fmt[AML_FMT_SRC].codec_type) {
 	case CODEC_TYPE_HEVC:
+	case CODEC_TYPE_VP9:
+	case CODEC_TYPE_AV1:
 		return 2;
 	default:
 		return ctx->dev->pvdec_data->dec_fmt->align;
