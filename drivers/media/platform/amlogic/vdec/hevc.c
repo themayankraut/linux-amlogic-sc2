@@ -194,6 +194,7 @@ struct aml_hevc_ctx {
 	struct aml_vdec_hw *hw;
 	bool ucode_loaded;
 	bool started;
+	bool mmu_logged;
 	int rounds;
 	bool have_picture;
 	bool finished;
@@ -490,7 +491,15 @@ static void h265_config_workspace(struct aml_hevc_ctx *h)
 	wr(hw, H265_SPS_BUFFER, h->sps);
 	wr(hw, HEVC_PPS_BUFFER, h->pps);
 	wr(hw, H265_SAO_UP, h->sao_up);
+	/*
+	 * The frame MMU follows HEVC_ASSIST_MMU_MAP_ADDR, the SAO writer
+	 * HEVC_SAO_MMU_DMA_CTRL.  Point both at this context's map before the
+	 * core runs: left alone, they hold whatever the last VP9 or AV1
+	 * session programmed, which may be memory freed since, or 0 after a
+	 * reset - and the MMU then reads its page list from there.
+	 */
 	wr(hw, HEVC_ASSIST_MMU_MAP_ADDR, h->mmu_map);
+	wr(hw, HEVC_SAO_MMU_DMA_CTRL, h->mmu_map);
 	wr(hw, H265_SCALELUT, h->scalelut);
 	wr(hw, HEVC_DBLK_CFG3, 0x4010);	/* <= 4096x2304 */
 	wr(hw, HEVC_DBLK_CFG4, h->dblk_para);
@@ -899,9 +908,18 @@ static void h265_config_comp(struct aml_hevc_ctx *h)
 	wr(hw, HEVC_CM_HEADER_LENGTH, h265_comp_header_size(h->pic_w, h->pic_h));
 	wr(hw, HEVC_SAO_MMU_VH0_ADDR, h->mmu_vbh);
 	wr(hw, HEVC_SAO_MMU_VH1_ADDR, h->mmu_vbh + H265_MMU_VBH_SIZE / 2);
+	/*
+	 * This core can send the double write through a second frame MMU,
+	 * selected by HEVC_SAO_CTRL5 bit 15 and HEVC_SAO_CTRL9 bit 10, whose
+	 * page map this driver never programs.  Keep both clear so the double
+	 * write goes straight to its buffer.  Bit 14 of HEVC_SAO_CTRL5 is the
+	 * AV1 mode the AV1 path sets; clear that as well.
+	 */
 	v = read_dos_reg(hw, HEVC_SAO_CTRL9) | BIT(0);
+	v &= ~BIT(10);
 	wr(hw, HEVC_SAO_CTRL9, v);
 	v = read_dos_reg(hw, HEVC_SAO_CTRL5) | BIT(10);	/* use CM_HEADER_START_ADDR */
+	v &= ~(BIT(15) | BIT(14));
 	wr(hw, HEVC_SAO_CTRL5, v);
 }
 
@@ -1814,6 +1832,13 @@ int aml_hevc_dec_run(void *priv)
 	h->finished = false;
 	h->cur = -1;
 	ctx->int_cond = 0;
+
+	if (!h->mmu_logged) {
+		dev_dbg(hw->dev, "hevc: MMU map %pad, map addr %08x, SAO DMA %08x\n",
+			&h->mmu_map, read_dos_reg(hw, HEVC_ASSIST_MMU_MAP_ADDR),
+			read_dos_reg(hw, HEVC_SAO_MMU_DMA_CTRL));
+		h->mmu_logged = true;
+	}
 
 	wr(hw, DOS_SW_RESET3, BIT(12) | BIT(11));
 	wr(hw, DOS_SW_RESET3, 0);
