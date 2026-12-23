@@ -201,6 +201,7 @@ int aml_h264_build_pps(u8 *out, size_t out_size,
 	u8 rbsp[512];
 	struct h264_bw bw = { .buf = rbsp, .size = sizeof(rbsp) };
 	bool t8x8 = !!(pps->flags & V4L2_H264_PPS_FLAG_TRANSFORM_8X8_MODE);
+	bool lists = sm && (pps->flags & V4L2_H264_PPS_FLAG_SCALING_MATRIX_PRESENT);
 	int n8x8, i;
 
 	bw_ue(&bw, pps->pic_parameter_set_id);
@@ -226,23 +227,30 @@ int aml_h264_build_pps(u8 *out, size_t out_size,
 	bw_bit(&bw, !!(pps->flags & V4L2_H264_PPS_FLAG_CONSTRAINED_INTRA_PRED));
 	bw_bit(&bw, !!(pps->flags & V4L2_H264_PPS_FLAG_REDUNDANT_PIC_CNT_PRESENT));
 
-	/* The trailing part, always present so the scaling lists can go in. */
-	bw_bit(&bw, t8x8);
-	if (sm) {
-		bw_bit(&bw, 1);		/* pic_scaling_matrix_present_flag */
-		n8x8 = t8x8 ? (chroma_format_idc == 3 ? 6 : 2) : 0;
-		for (i = 0; i < 6; i++) {
-			bw_bit(&bw, 1);	/* pic_scaling_list_present_flag */
-			bw_scaling_list(&bw, sm->scaling_list_4x4[i], 16);
+	/*
+	 * The trailing part only when the stream needs it: an 8x8 transform,
+	 * its own scaling matrix or a second chroma QP offset of its own.
+	 * Writing it for every stream makes a Baseline or Main PPS carry High
+	 * profile fields; the SC2 microcode then raises a config request for
+	 * scaling lists and never decodes the picture.
+	 */
+	if (t8x8 || lists ||
+	    pps->second_chroma_qp_index_offset != pps->chroma_qp_index_offset) {
+		bw_bit(&bw, t8x8);
+		bw_bit(&bw, lists);	/* pic_scaling_matrix_present_flag */
+		if (lists) {
+			n8x8 = t8x8 ? (chroma_format_idc == 3 ? 6 : 2) : 0;
+			for (i = 0; i < 6; i++) {
+				bw_bit(&bw, 1);	/* pic_scaling_list_present_flag */
+				bw_scaling_list(&bw, sm->scaling_list_4x4[i], 16);
+			}
+			for (i = 0; i < n8x8; i++) {
+				bw_bit(&bw, 1);
+				bw_scaling_list(&bw, sm->scaling_list_8x8[i], 64);
+			}
 		}
-		for (i = 0; i < n8x8; i++) {
-			bw_bit(&bw, 1);
-			bw_scaling_list(&bw, sm->scaling_list_8x8[i], 64);
-		}
-	} else {
-		bw_bit(&bw, 0);
+		bw_se(&bw, pps->second_chroma_qp_index_offset);
 	}
-	bw_se(&bw, pps->second_chroma_qp_index_offset);
 	bw_trailing(&bw);
 
 	if (bw.overflow)
