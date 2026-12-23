@@ -1817,6 +1817,12 @@ int aml_hevc_dec_run(void *priv)
 
 	wr(hw, DOS_SW_RESET3, BIT(12) | BIT(11));
 	wr(hw, DOS_SW_RESET3, 0);
+	ret = hevc_restore_swap(hw);
+	if (ret) {
+		dev_err_ratelimited(hw->dev,
+				    "hevc: swap build without a swap area, not starting\n");
+		return ret;
+	}
 	wr(hw, HEVC_ASSIST_MBOX0_CLR_REG, 1);
 	wr(hw, HEVC_DEC_STATUS_REG, 0);
 	wr(hw, HEVC_CPSR, 0);
@@ -1828,9 +1834,11 @@ int aml_hevc_dec_run(void *priv)
 				 msecs_to_jiffies(H265_TIMEOUT_MS));
 	ctx->int_cond = 0;
 	if (!ret) {
-		dev_err(hw->dev, "hevc: decode timeout, status %02x pc %08x shift %08x\n",
+		dev_err(hw->dev,
+			"hevc: decode timeout, status %02x pc %08x shift %08x swap %08x\n",
 			hw->hevc_irq_status, read_dos_reg(hw, HEVC_MPC_E),
-			read_dos_reg(hw, HEVC_SHIFT_BYTE_COUNT));
+			read_dos_reg(hw, HEVC_SHIFT_BYTE_COUNT),
+			read_dos_reg(hw, HEVC_STREAM_SWAP_BUFFER2));
 		wr(hw, HEVC_MPSR, 0);
 		h->cur = -1;
 		hw->hevc_dirty = true;

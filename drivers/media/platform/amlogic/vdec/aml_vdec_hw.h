@@ -147,6 +147,13 @@ struct aml_vdec_hw {
 	 */
 	int hevc_fw;
 	/*
+	 * The HEVC core runs a swap build of the microcode, and the address
+	 * of its swap area that secure world wrote to HEVC_STREAM_SWAP_BUFFER2
+	 * while loading it; 0 when secure world left the register clear.
+	 */
+	bool hevc_swap;
+	u32 hevc_swap_addr;
+	/*
 	 * The core is in a state the next session cannot start from: a decode
 	 * timed out, or a 10-bit stream ran.  The next start cycles the core
 	 * memories, as a codec switch does.
@@ -188,6 +195,7 @@ int hvdec_disable(struct aml_vdec_hw *hw);
 int hvdec_switch_codec(struct aml_vdec_hw *hw, int codec);
 int hevc_load_fw(struct aml_vdec_hw *hw, int codec, u32 format, u32 core,
 		 bool swap, const char *name);
+int hevc_restore_swap(struct aml_vdec_hw *hw);
 void dos_enable(struct aml_vdec_hw *hw);
 void dos_enable_hevc(struct aml_vdec_hw *hw);
 void aml_start_vdec_hw(struct aml_vdec_hw *hw);

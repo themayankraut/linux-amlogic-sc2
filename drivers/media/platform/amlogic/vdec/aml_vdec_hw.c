@@ -17,6 +17,7 @@
 #include "aml_vdec_hw.h"
 #include "aml_vdec_platform.h"
 #include "aml_vdec_tee_fw.h"
+#include "vp9.h"
 
 #define MHz     (1000000)
 #define MC_SIZE (4096 * 16)
@@ -478,6 +479,19 @@ int hevc_load_fw(struct aml_vdec_hw *hw, int codec, u32 format, u32 core,
 	regmap_write(hw->map[DOS_BUS], DOS_SW_RESET3, HEVC_LOAD_RESET_MASK);
 	regmap_write(hw->map[DOS_BUS], DOS_SW_RESET3, 0);
 
+	hw->hevc_swap = false;
+	hw->hevc_swap_addr = 0;
+
+	/*
+	 * A swap build keeps part of its code in a swap area that secure world
+	 * allocates and owns, and secure world tells the microcode where it is
+	 * through HEVC_STREAM_SWAP_BUFFER2 while loading.  Clear the register
+	 * first, so that what is read back below can only have come from the
+	 * load, and not from a VP9 workspace programmed earlier.
+	 */
+	if (swap)
+		regmap_write(hw->map[DOS_BUS], HEVC_STREAM_SWAP_BUFFER2, 0);
+
 	ret = meson_sm_call(hw->sec_fw, SM_LOAD_VIDEO_FW, &sm_ret, format, core,
 			    swap, 0, 0);
 	if (ret < 0 || sm_ret) {
@@ -487,6 +501,36 @@ int hevc_load_fw(struct aml_vdec_hw *hw, int codec, u32 format, u32 core,
 		return -EIO;
 	}
 	hw->hevc_fw = codec;
+
+	if (swap) {
+		hw->hevc_swap = true;
+		hw->hevc_swap_addr = read_dos_reg(hw, HEVC_STREAM_SWAP_BUFFER2);
+		dev_dbg(hw->dev, "%s: swap area %08x (HEVC_STREAM_SWAP_BUFFER %08x)\n",
+			name, hw->hevc_swap_addr,
+			read_dos_reg(hw, HEVC_STREAM_SWAP_BUFFER));
+		if (!hw->hevc_swap_addr)
+			dev_err(hw->dev, "%s: secure world set no swap area\n",
+				name);
+	}
+	return 0;
+}
+
+/*
+ * Put the swap area address secure world handed over at load time back
+ * before the microcode is started, as the vendor driver does for its swap
+ * builds: nothing else may own HEVC_STREAM_SWAP_BUFFER2 while a swap build
+ * runs, and a microcode that pages code in from a wrong address runs off
+ * into whatever it finds there.  Without an address the core must not be
+ * started at all.
+ */
+int hevc_restore_swap(struct aml_vdec_hw *hw)
+{
+	if (!hw->hevc_swap)
+		return 0;
+	if (!hw->hevc_swap_addr)
+		return -EIO;
+	regmap_write(hw->map[DOS_BUS], HEVC_STREAM_SWAP_BUFFER2,
+		     hw->hevc_swap_addr);
 	return 0;
 }
 
