@@ -198,6 +198,11 @@
 	};
 
 	firmware {
+		optee {
+			compatible = "linaro,optee-tz";
+			method = "smc";
+		};
+
 		sm: secure-monitor {
 			compatible = "amlogic,meson-gxbb-sm";
 
@@ -766,6 +771,26 @@
 			canvas: video-lut@36048 {
 				compatible = "amlogic,canvas";
 				reg = <0x0 0x36048 0x0 0x14>;
+			};
+
+			vdec: video-codec@320000 {
+				compatible = "amlogic,s4-vdec";
+				reg = <0x0 0x320000 0x0 0x10000>,
+				      <0x0 0x36000 0x0 0x20>;
+				reg-names = "dos", "dmc";
+				interrupts = <GIC_SPI 91 IRQ_TYPE_EDGE_RISING>,
+					     <GIC_SPI 92 IRQ_TYPE_EDGE_RISING>,
+					     <GIC_SPI 93 IRQ_TYPE_EDGE_RISING>;
+				clocks = <&clkc_periphs CLKID_DOS>,
+					 <&clkc_periphs CLKID_VDEC_SEL>,
+					 <&clkc_periphs CLKID_HEVCF_SEL>;
+				clock-names = "dos", "vdec", "hevcf";
+				power-domains = <&pwrc PWRC_SC2_DOS_VDEC_ID>,
+						<&pwrc PWRC_SC2_DOS_HEVC_ID>;
+				power-domain-names = "vdec", "hvdec";
+				resets = <&reset RESET_DOS>;
+				amlogic,canvas = <&canvas>;
+				secure-monitor = <&sm>;
 			};
 
 			hdmi_tx: hdmi-tx@300000 {
