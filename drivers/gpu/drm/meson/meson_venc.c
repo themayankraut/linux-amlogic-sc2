@@ -1069,6 +1069,7 @@ void meson_venc_hdmi_mode_set(struct meson_drm *priv, int vic,
 	unsigned long hs_begin = 0;
 	unsigned long hs_end = 0;
 	unsigned long vs_adjust = 0;
+	unsigned long vs_adjust_420 = 0;
 	unsigned long vs_bline_evn = 0;
 	unsigned long vs_eline_evn = 0;
 	unsigned long vs_bline_odd = 0;
@@ -1562,16 +1563,27 @@ void meson_venc_hdmi_mode_set(struct meson_drm *priv, int vic,
 		writel_relaxed(hs_end,
 				priv->io_base + _REG(ENCP_DVI_HSO_END));
 
+		/*
+		 * On SC2, the 4:4:4 to 4:2:0 conversion delays the active video
+		 * by one line: delay the vsync as well, like Amlogic does for
+		 * the SoCs after TM2.
+		 */
+		if (yuv420_mode &&
+		    meson_vpu_is_compatible(priv, VPU_COMPATIBLE_SC2))
+			vs_adjust_420 = 1;
+
 		/* Program Vsync timing for even field */
-		if (de_v_begin_even >=
+		if (de_v_begin_even + vs_adjust_420 >=
 				(sof_lines + vsync_lines + (1 - vs_adjust)))
 			vs_bline_evn = de_v_begin_even
+					+ vs_adjust_420
 					- sof_lines
 					- vsync_lines
 					- (1 - vs_adjust);
 		else
 			vs_bline_evn = mode->vtotal
 					+ de_v_begin_even
+					+ vs_adjust_420
 					- sof_lines
 					- vsync_lines
 					- (1 - vs_adjust);
