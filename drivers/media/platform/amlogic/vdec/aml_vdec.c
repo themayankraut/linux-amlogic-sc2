@@ -588,8 +588,10 @@ static u32 vdec_cap_height_align(struct aml_vdec_ctx *ctx)
 }
 
 /*
- * A JPEG picture is full-range BT.601 YCbCr, so that is what the CAPTURE
- * side reports.  The compressed OUTPUT side keeps the defaults instead of
+ * A JPEG picture is full-range BT.601 YCbCr, but the microcode scales it to
+ * limited range as it decodes, so the CAPTURE side reports BT.601 YCbCr in
+ * limited range, with the sRGB primaries and transfer function of JFIF.
+ * The compressed OUTPUT side keeps the defaults instead of
  * taking whatever the client sets: GStreamer's v4l2jpegdec asks for every
  * colour space in turn, and lists each one the driver accepts as a
  * colorimetry its sink pad takes - which then misses the "1:0:0:0" that
@@ -605,9 +607,9 @@ static void vdec_jpeg_colorimetry(enum v4l2_buf_type type,
 		pix_mp->quantization = V4L2_QUANTIZATION_DEFAULT;
 		pix_mp->xfer_func = V4L2_XFER_FUNC_DEFAULT;
 	} else {
-		pix_mp->colorspace = V4L2_COLORSPACE_JPEG;
+		pix_mp->colorspace = V4L2_COLORSPACE_SRGB;
 		pix_mp->ycbcr_enc = V4L2_YCBCR_ENC_601;
-		pix_mp->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+		pix_mp->quantization = V4L2_QUANTIZATION_LIM_RANGE;
 		pix_mp->xfer_func = V4L2_XFER_FUNC_SRGB;
 	}
 }
