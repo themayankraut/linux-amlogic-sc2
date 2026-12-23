@@ -21,8 +21,12 @@
  * hardware reads back) and, by the double-write unit, as plain NV12 - straight
  * into the CAPTURE buffer when its geometry allows.
  *
- * This first version is driven with raw Annex-B access units, one per OUTPUT
- * buffer, and hands pictures back in decode order.
+ * It takes one Annex-B access unit per OUTPUT buffer and hands pictures back
+ * in decode order.  A stateless client sends only the slice NAL units and
+ * passes VPS/SPS/PPS content in the V4L2 HEVC controls; those are rebuilt
+ * into NAL units in front of every access unit (h265_headers.c), as the
+ * microcode wants to parse them itself.  A buffer that carries its own
+ * parameter sets is fed as it stands.
  */
 
 #include <linux/delay.h>
@@ -62,6 +66,8 @@
 
 #define H265_PADDING_SIZE	(16 * 1024)
 #define H265_TIMEOUT_MS		500
+/* rebuilt VPS + SPS + PPS; 64 explicit RPS sets plus scaling lists fit */
+#define H265_HDR_BUF_SIZE	SZ_16K
 
 /* 16 references plus the picture being decoded plus slack. */
 #define H265_SLOTS		18
@@ -207,6 +213,7 @@ struct aml_hevc_ctx {
 	dma_addr_t stream_p;
 	size_t stream_size;
 	size_t payload;
+	u8 *hdr;		/* H265_HDR_BUF_SIZE, parameter sets rebuilt */
 
 	/* picture buffers */
 	struct h265_pic pic[H265_SLOTS];
@@ -299,9 +306,11 @@ static void h265_free(struct aml_hevc_ctx *h)
 		dma_free_coherent(dev, h->side_size, h->side_v, h->side_p);
 	if (h->ws_v)
 		dma_free_coherent(dev, h->ws_size, h->ws_v, h->ws_p);
+	kfree(h->hdr);
 	h->stream_v = NULL;
 	h->side_v = NULL;
 	h->ws_v = NULL;
+	h->hdr = NULL;
 }
 
 /* Hand out @size bytes at *@p and move it on to the next 4K boundary */
@@ -587,12 +596,19 @@ static void h265_prot_init(struct aml_hevc_ctx *h)
 				   (H265_AUX_SUFFIX_SIZE >> 4));
 }
 
-static int h265_feed(struct aml_hevc_ctx *h, const void *data, size_t size)
+/*
+ * Copy @hdr_len bytes of rebuilt parameter sets (none for @hdr_len 0) and the
+ * access unit into the stream buffer, zero padded behind, and point the
+ * stream FIFO at it.
+ */
+static int h265_feed(struct aml_hevc_ctx *h, const void *hdr, size_t hdr_len,
+		     const void *data, size_t data_len)
 {
 	struct aml_vdec_hw *hw = h->hw;
+	size_t size = hdr_len + data_len;
 	size_t want = ALIGN(size + H265_PADDING_SIZE, SZ_64K);
 
-	if (!data || !size)
+	if (!data || !data_len)
 		return -EINVAL;
 	if (h->stream_v && h->stream_size < want) {
 		dma_free_coherent(hw->dev, h->stream_size, h->stream_v, h->stream_p);
@@ -606,7 +622,9 @@ static int h265_feed(struct aml_hevc_ctx *h, const void *data, size_t size)
 		h->stream_size = want;
 	}
 
-	memcpy(h->stream_v, data, size);
+	if (hdr_len)
+		memcpy(h->stream_v, hdr, hdr_len);
+	memcpy(h->stream_v + hdr_len, data, data_len);
 	memset(h->stream_v + size, 0, h->stream_size - size);
 	h->payload = size;
 
@@ -1605,6 +1623,91 @@ static irqreturn_t h265_irq_thread(int irq, void *priv)
 	}
 }
 
+static const void *h265_ctrl(struct aml_vdec_ctx *ctx, u32 id,
+			     unsigned int *elems)
+{
+	struct v4l2_ctrl *ctrl = v4l2_ctrl_find(&ctx->ctrl_handler, id);
+
+	if (!ctrl)
+		return NULL;
+	if (elems)
+		*elems = ctrl->elems;
+	return ctrl->p_cur.p;
+}
+
+/* Does the buffer bring a VPS or SPS before its first slice? */
+static bool h265_has_inband_ps(const u8 *p, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i + 3 < len; i++) {
+		int type;
+
+		if (p[i] || p[i + 1] || p[i + 2] != 1)
+			continue;
+		type = (p[i + 3] >> 1) & 0x3f;
+		if (type == H265_NAL_VPS || type == H265_NAL_SPS)
+			return true;
+		if (type < H265_NAL_VPS)	/* a VCL NAL unit */
+			return false;
+		i += 3;
+	}
+	return false;
+}
+
+/*
+ * Rebuild VPS, SPS and PPS from the controls into h->hdr.  Returns their
+ * length, 0 when the buffer is to be fed as it stands - the client has not
+ * set an SPS (the control's default has no picture size) or sends its own
+ * parameter sets in the buffer - or a negative error.
+ */
+static int h265_build_headers(struct aml_hevc_ctx *h, const u8 *data,
+			      size_t len)
+{
+	struct aml_vdec_ctx *ctx = h->v4l2_ctx;
+	struct aml_h265_hdr_ctrls c = {};
+	int n, r;
+
+	c.sps = h265_ctrl(ctx, V4L2_CID_STATELESS_HEVC_SPS, NULL);
+	c.pps = h265_ctrl(ctx, V4L2_CID_STATELESS_HEVC_PPS, NULL);
+	if (!c.sps || !c.pps || !c.sps->pic_width_in_luma_samples ||
+	    !c.sps->pic_height_in_luma_samples)
+		return 0;
+	if (h265_has_inband_ps(data, len))
+		return 0;
+
+	c.decode = h265_ctrl(ctx, V4L2_CID_STATELESS_HEVC_DECODE_PARAMS, NULL);
+	c.scaling = h265_ctrl(ctx, V4L2_CID_STATELESS_HEVC_SCALING_MATRIX, NULL);
+	if (ctx->hevc_ext_st_rps)
+		c.st_rps = h265_ctrl(ctx, V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS,
+				     &c.n_st);
+	if (ctx->hevc_ext_lt_rps)
+		c.lt_rps = h265_ctrl(ctx, V4L2_CID_STATELESS_HEVC_EXT_SPS_LT_RPS,
+				     &c.n_lt);
+
+	if (!h->hdr) {
+		h->hdr = kmalloc(H265_HDR_BUF_SIZE, GFP_KERNEL);
+		if (!h->hdr)
+			return -ENOMEM;
+	}
+
+	n = aml_h265_build_vps(h->hdr, H265_HDR_BUF_SIZE, c.sps);
+	if (n < 0)
+		return n;
+	r = aml_h265_build_sps(h->hdr + n, H265_HDR_BUF_SIZE - n, &c);
+	if (r < 0)
+		return r;
+	n += r;
+	r = aml_h265_build_pps(h->hdr + n, H265_HDR_BUF_SIZE - n, &c);
+	if (r < 0)
+		return r;
+	n += r;
+
+	dev_dbg(h->hw->dev, "hevc: %zu bytes behind %d bytes of VPS/SPS/PPS\n",
+		len, n);
+	return n;
+}
+
 int aml_hevc_init(void *priv)
 {
 	struct aml_vdec_ctx *ctx = priv;
@@ -1657,6 +1760,8 @@ int aml_hevc_dec_run(void *priv)
 	struct aml_vdec_hw *hw = h->hw;
 	struct vb2_v4l2_buffer *src = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
 	struct vb2_buffer *vb;
+	const u8 *data;
+	size_t len;
 	int ret;
 
 	if (!src)
@@ -1693,7 +1798,14 @@ int aml_hevc_dec_run(void *priv)
 		h->dw_target_y = 0;	/* stream outgrew the capture buffer */
 	}
 
-	ret = h265_feed(h, vb2_plane_vaddr(vb, 0), vb2_get_plane_payload(vb, 0));
+	data = vb2_plane_vaddr(vb, 0);
+	len = vb2_get_plane_payload(vb, 0);
+	if (!data || !len)
+		return -EINVAL;
+	ret = h265_build_headers(h, data, len);
+	if (ret < 0)
+		return ret;
+	ret = h265_feed(h, h->hdr, ret, data, len);
 	if (ret)
 		return ret;
 

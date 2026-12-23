@@ -148,6 +148,8 @@ struct dec_pic_info {
  * @pic_info: Pic information for curr decoder context. See struct dec_pic_info.
  * @curr_dec_type: Current decoder type. (CODEC_TYPE_H264, etc.)
  * @codec_priv: Pointer to current decoder instance.
+ * @hevc_ext_st_rps: The client has set V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS.
+ * @hevc_ext_lt_rps: The client has set V4L2_CID_STATELESS_HEVC_EXT_SPS_LT_RPS.
  */
 struct aml_vdec_ctx {
 	struct aml_vdec_dev *dev;
@@ -176,6 +178,8 @@ struct aml_vdec_ctx {
 	struct dec_pic_info pic_info;
 	u32 curr_dec_type;
 	void *codec_priv;
+	bool hevc_ext_st_rps;
+	bool hevc_ext_lt_rps;
 };
 
 static inline struct aml_vdec_ctx *fh_to_dec_ctx(struct file *file)

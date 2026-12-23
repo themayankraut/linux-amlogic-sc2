@@ -18,6 +18,27 @@
 
 #define VCODEC_DRV_NAME "aml-vdec-drv"
 
+/*
+ * The optional HEVC SPS RPS arrays count as given once the client has set
+ * them: their default (one zeroed set) looks like real data, so presence
+ * cannot be told from the value.  Handler setup at open time calls this with
+ * has_changed false.
+ */
+static int aml_vdec_hevc_ext_s_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct aml_vdec_ctx *ctx = ctrl_to_dec_ctx(ctrl->handler);
+
+	if (ctrl->id == V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS)
+		ctx->hevc_ext_st_rps |= ctrl->has_changed;
+	else if (ctrl->id == V4L2_CID_STATELESS_HEVC_EXT_SPS_LT_RPS)
+		ctx->hevc_ext_lt_rps |= ctrl->has_changed;
+	return 0;
+}
+
+static const struct v4l2_ctrl_ops aml_vdec_hevc_ext_ops = {
+	.s_ctrl = aml_vdec_hevc_ext_s_ctrl,
+};
+
 static const struct aml_vdec_v4l2_ctrl controls[] = {
 	{
 		.codec_type = CODEC_TYPE_H264,
@@ -124,6 +145,62 @@ static const struct aml_vdec_v4l2_ctrl controls[] = {
 			.max = S64_MAX,
 			.step = 1,
 			.dims = { 2 },
+		},
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_HEVC_SPS,
+		},
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_HEVC_PPS,
+		},
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_HEVC_SLICE_PARAMS,
+			.dims = { 600 },
+		},
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_HEVC_DECODE_PARAMS,
+		},
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_HEVC_SCALING_MATRIX,
+		},
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_HEVC_DECODE_MODE,
+			.min = V4L2_STATELESS_HEVC_DECODE_MODE_FRAME_BASED,
+			.def = V4L2_STATELESS_HEVC_DECODE_MODE_FRAME_BASED,
+			.max = V4L2_STATELESS_HEVC_DECODE_MODE_FRAME_BASED,
+		},
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_HEVC_START_CODE,
+			.min = V4L2_STATELESS_HEVC_START_CODE_ANNEX_B,
+			.def = V4L2_STATELESS_HEVC_START_CODE_ANNEX_B,
+			.max = V4L2_STATELESS_HEVC_START_CODE_ANNEX_B,
+		},
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS,
+			.ops = &aml_vdec_hevc_ext_ops,
+			.dims = { AML_HEVC_MAX_ST_RPS },
+		},
+	}, {
+		.codec_type = CODEC_TYPE_HEVC,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_HEVC_EXT_SPS_LT_RPS,
+			.ops = &aml_vdec_hevc_ext_ops,
+			.dims = { AML_HEVC_MAX_LT_RPS },
 		},
 	}, {
 		.codec_type = CODEC_TYPE_HEVC,
