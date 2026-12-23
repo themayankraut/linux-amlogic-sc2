@@ -11,13 +11,15 @@ maintainers:
 
 properties:
   compatible:
-    items:
-      - const: amlogic,gxl-crypto
+    enum:
+      - amlogic,gxl-crypto
+      - amlogic,sc2-crypto
 
   reg:
     maxItems: 1
 
   interrupts:
+    minItems: 1
     items:
       - description: Interrupt for flow 0
       - description: Interrupt for flow 1
@@ -33,7 +35,24 @@ required:
   - reg
   - interrupts
   - clocks
-  - clock-names
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: amlogic,gxl-crypto
+    then:
+      properties:
+        interrupts:
+          minItems: 2
+      required:
+        - clock-names
+    else:
+      properties:
+        interrupts:
+          maxItems: 1
+        clock-names: false
 
 additionalProperties: false
 
@@ -49,4 +68,15 @@ examples:
         interrupts = <GIC_SPI 188 IRQ_TYPE_EDGE_RISING>, <GIC_SPI 189 IRQ_TYPE_EDGE_RISING>;
         clocks = <&clkc CLKID_BLKMV>;
         clock-names = "blkmv";
+    };
+
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    crypto@fe440400 {
+        compatible = "amlogic,sc2-crypto";
+        reg = <0xfe440400 0x48>;
+        interrupts = <GIC_SPI 24 IRQ_TYPE_EDGE_RISING>;
+        clocks = <&clk81>;
     };
