@@ -150,6 +150,7 @@ static const struct snd_soc_dai_ops g12a_tohdmitx_input_ops = {
 	.remove		= meson_codec_glue_input_dai_remove,
 	.hw_params	= meson_codec_glue_input_hw_params,
 	.set_fmt	= meson_codec_glue_input_set_fmt,
+	.xlate_tdm_slot_mask = meson_codec_glue_input_xlate_tdm_slot_mask,
 };
 
 static const struct snd_soc_dai_ops g12a_tohdmitx_output_ops = {

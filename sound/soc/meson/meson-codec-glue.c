@@ -83,6 +83,20 @@ int meson_codec_glue_input_hw_params(struct snd_pcm_substream *substream,
 }
 EXPORT_SYMBOL_GPL(meson_codec_glue_input_hw_params);
 
+int meson_codec_glue_input_xlate_tdm_slot_mask(unsigned int slots,
+					       unsigned int *tx_mask,
+					       unsigned int *rx_mask)
+{
+	/*
+	 * The glue forwards the stream unchanged. Keep the masks as given,
+	 * zero when the link has none, so that the ASoC core does not
+	 * default them to the slots of one TDM lane and clamp the channel
+	 * number of the stream to that.
+	 */
+	return 0;
+}
+EXPORT_SYMBOL_GPL(meson_codec_glue_input_xlate_tdm_slot_mask);
+
 int meson_codec_glue_input_set_fmt(struct snd_soc_dai *dai,
 				   unsigned int fmt)
 {
