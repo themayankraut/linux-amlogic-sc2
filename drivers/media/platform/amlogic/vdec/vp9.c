@@ -208,10 +208,10 @@ static int vp9_alloc(struct aml_vdec_hw *hw)
 	CARVE(mmu_map, VP9_MMU_MAP_SIZE);
 #undef CARVE
 
-	dev_info(hw->dev,
-		 "vp9: workspace %zu KiB at %pad, side %zu KiB at %pad\n",
-		 vp9_ws.size / 1024, &vp9_ws.paddr,
-		 vp9_ws.side_size / 1024, &vp9_ws.side_paddr);
+	dev_dbg(hw->dev,
+		"vp9: workspace %zu KiB at %pad, side %zu KiB at %pad\n",
+		vp9_ws.size / 1024, &vp9_ws.paddr,
+		vp9_ws.side_size / 1024, &vp9_ws.side_paddr);
 	return 0;
 }
 
@@ -603,17 +603,17 @@ int aml_vp9_feed_file(struct aml_vdec_hw *hw, const char *name)
 
 void aml_vp9_dump_state(struct aml_vdec_hw *hw)
 {
-	dev_info(hw->dev,
-		 "vp9: fifo start %08x end %08x rd %08x wr %08x level %08x\n",
-		 read_dos_reg(hw, HEVC_STREAM_START_ADDR),
-		 read_dos_reg(hw, HEVC_STREAM_END_ADDR),
-		 read_dos_reg(hw, HEVC_STREAM_RD_PTR),
-		 read_dos_reg(hw, HEVC_STREAM_WR_PTR),
-		 read_dos_reg(hw, HEVC_STREAM_LEVEL));
-	dev_info(hw->dev, "vp9: status %08x mpc %08x mpsr %08x\n",
-		 read_dos_reg(hw, HEVC_DEC_STATUS_REG),
-		 read_dos_reg(hw, HEVC_MPC_E),
-		 read_dos_reg(hw, HEVC_MPSR));
+	dev_dbg(hw->dev,
+		"vp9: fifo start %08x end %08x rd %08x wr %08x level %08x\n",
+		read_dos_reg(hw, HEVC_STREAM_START_ADDR),
+		read_dos_reg(hw, HEVC_STREAM_END_ADDR),
+		read_dos_reg(hw, HEVC_STREAM_RD_PTR),
+		read_dos_reg(hw, HEVC_STREAM_WR_PTR),
+		read_dos_reg(hw, HEVC_STREAM_LEVEL));
+	dev_dbg(hw->dev, "vp9: status %08x mpc %08x mpsr %08x\n",
+		read_dos_reg(hw, HEVC_DEC_STATUS_REG),
+		read_dos_reg(hw, HEVC_MPC_E),
+		read_dos_reg(hw, HEVC_MPSR));
 }
 
 /*
@@ -634,8 +634,8 @@ void aml_vp9_dump_params(struct aml_vdec_hw *hw)
 		for (j = 0; j < 4; j++)
 			pr[i + j] = raw[i + 3 - j];
 
-	dev_info(hw->dev, "vp9: rpm[0..15] %*ph\n", 32, pr);
-	dev_info(hw->dev, "vp9: rpm[16..31] %*ph\n", 32, pr + 16);
+	dev_dbg(hw->dev, "vp9: rpm[0..15] %*ph\n", 32, pr);
+	dev_dbg(hw->dev, "vp9: rpm[16..31] %*ph\n", 32, pr + 16);
 }
 
 /* ------------------------------------------------------------------------
@@ -838,9 +838,9 @@ static int vp9_alloc_slots(struct aml_vdec_hw *hw, u32 width, u32 height)
 		}
 	}
 
-	dev_info(hw->dev,
-		 "vp9: %d slots, body %zu KiB, hdr %zu KiB, mv %zu KiB, dw %zu KiB each\n",
-		 VP9_SLOTS, body / 1024, hdr / 1024, mv / 1024, dw / 1024);
+	dev_dbg(hw->dev,
+		"vp9: %d slots, body %zu KiB, hdr %zu KiB, mv %zu KiB, dw %zu KiB each\n",
+		VP9_SLOTS, body / 1024, hdr / 1024, mv / 1024, dw / 1024);
 	return 0;
 }
 
@@ -1349,11 +1349,11 @@ void aml_vp9_dump_output(struct aml_vdec_hw *hw)
 		if (hdr[i])
 			hdr_nz++;
 
-	dev_info(hw->dev,
-		 "vp9: body %zu/%zu bytes non-zero, header %zu/%zu non-zero\n",
-		 nz, vp9_slot_body_size, hdr_nz, vp9_slot_hdr_size);
-	dev_info(hw->dev, "vp9: body[0..15] %*ph\n", 16, body);
-	dev_info(hw->dev, "vp9: hdr [0..15] %*ph\n", 16, hdr);
+	dev_dbg(hw->dev,
+		"vp9: body %zu/%zu bytes non-zero, header %zu/%zu non-zero\n",
+		nz, vp9_slot_body_size, hdr_nz, vp9_slot_hdr_size);
+	dev_dbg(hw->dev, "vp9: body[0..15] %*ph\n", 16, body);
+	dev_dbg(hw->dev, "vp9: hdr [0..15] %*ph\n", 16, hdr);
 }
 
 int aml_vp9_save_nv12(struct aml_vdec_hw *hw, const char *path, bool append)
@@ -1377,8 +1377,8 @@ int aml_vp9_save_nv12(struct aml_vdec_hw *hw, const char *path, bool append)
 	for (i = 0; i < len; i++)
 		if (y[i])
 			nz++;
-	dev_info(hw->dev, "vp9: nv12 %zu/%zu non-zero, Y[0..15] %*ph\n",
-		 nz, len, 16, y);
+	dev_dbg(hw->dev, "vp9: nv12 %zu/%zu non-zero, Y[0..15] %*ph\n",
+		nz, len, 16, y);
 
 	f = filp_open(path, O_WRONLY | O_CREAT |
 		      (append ? O_APPEND : O_TRUNC), 0644);
@@ -1388,7 +1388,7 @@ int aml_vp9_save_nv12(struct aml_vdec_hw *hw, const char *path, bool append)
 		pos = i_size_read(file_inode(f));
 	kernel_write(f, y, len, &pos);
 	filp_close(f, NULL);
-	dev_info(hw->dev, "vp9: wrote %zu bytes of NV12 to %s\n", len, path);
+	dev_dbg(hw->dev, "vp9: wrote %zu bytes of NV12 to %s\n", len, path);
 	return 0;
 }
 
@@ -1439,8 +1439,8 @@ int aml_vp9_ivf_load(struct aml_vdec_hw *hw, const char *name)
 		/* A bare frame, which is what the first bring-up used. */
 		vp9_ivf_pos = 0;
 	}
-	dev_info(hw->dev, "vp9: loaded %s, %zu bytes, first frame at %zu\n",
-		 name, vp9_ivf_size, vp9_ivf_pos);
+	dev_dbg(hw->dev, "vp9: loaded %s, %zu bytes, first frame at %zu\n",
+		name, vp9_ivf_size, vp9_ivf_pos);
 	return 0;
 }
 

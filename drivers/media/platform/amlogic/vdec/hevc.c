@@ -380,8 +380,8 @@ static int h265_alloc_workspace(struct aml_hevc_ctx *h)
 	h->mmu_map = h265_carve(&p, H265_MMU_MAP_SIZE);
 	h->aux = h265_carve(&p, H265_AUX_PREFIX_SIZE + H265_AUX_SUFFIX_SIZE);
 
-	dev_info(dev, "hevc: workspace %zu KiB at %pad, side %zu KiB\n",
-		 h->ws_size / 1024, &h->ws_p, h->side_size / 1024);
+	dev_dbg(dev, "hevc: workspace %zu KiB at %pad, side %zu KiB\n",
+		h->ws_size / 1024, &h->ws_p, h->side_size / 1024);
 	return 0;
 }
 
@@ -471,8 +471,8 @@ static int h265_alloc_pics(struct aml_hevc_ctx *h)
 	for (i = 0; i < 32; i++)
 		wr(h->hw, HEVCD_MPP_ANC_CANVAS_DATA_ADDR, 0);
 
-	dev_info(dev, "hevc: %d pictures %ux%u, body %zu KiB, mv %zu KiB, dw %zu KiB each\n",
-		 h->nslots, w, ht, body / 1024, mv / 1024, dw / 1024);
+	dev_dbg(dev, "hevc: %d pictures %ux%u, body %zu KiB, mv %zu KiB, dw %zu KiB each\n",
+		h->nslots, w, ht, body / 1024, mv / 1024, dw / 1024);
 	return 0;
 }
 

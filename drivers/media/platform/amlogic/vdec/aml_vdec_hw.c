@@ -425,8 +425,8 @@ int hvdec_disable(struct aml_vdec_hw *hw)
 int hvdec_switch_codec(struct aml_vdec_hw *hw, int codec)
 {
 	if (hw->hevc_dirty || (hw->hevc_codec && hw->hevc_codec != codec)) {
-		dev_info(hw->dev, "HEVC core: %s, cycling core memories\n",
-			 hw->hevc_dirty ? "left dirty" : "codec switch");
+		dev_dbg(hw->dev, "HEVC core: %s, cycling core memories\n",
+			hw->hevc_dirty ? "left dirty" : "codec switch");
 		mutex_lock(&hw->pm_mutex);
 		dos_local_config(hw, 0, HVDEC);
 		dos_local_config(hw, 1, HVDEC);

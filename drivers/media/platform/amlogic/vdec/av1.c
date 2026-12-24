@@ -385,9 +385,9 @@ static int av1_alloc_slots(struct aml_vdec_hw *hw, u32 width, u32 height)
 		}
 	}
 
-	dev_info(hw->dev,
-		 "av1: %d slots, body %zu KiB, hdr %zu KiB, mv %zu KiB, dw %zu KiB each\n",
-		 AV1_SLOTS, body / 1024, hdr / 1024, mv / 1024, dw / 1024);
+	dev_dbg(hw->dev,
+		"av1: %d slots, body %zu KiB, hdr %zu KiB, mv %zu KiB, dw %zu KiB each\n",
+		AV1_SLOTS, body / 1024, hdr / 1024, mv / 1024, dw / 1024);
 	return 0;
 }
 
@@ -512,10 +512,10 @@ static int av1_alloc(struct aml_vdec_hw *hw)
 		CARVE(cm_header[i], SZ_4K);
 #undef CARVE
 
-	dev_info(hw->dev,
-		 "av1: workspace %zu KiB at %pad, side %zu KiB at %pad\n",
-		 av1_ws.size / 1024, &av1_ws.paddr,
-		 av1_ws.side_size / 1024, &av1_ws.side_paddr);
+	dev_dbg(hw->dev,
+		"av1: workspace %zu KiB at %pad, side %zu KiB at %pad\n",
+		av1_ws.size / 1024, &av1_ws.paddr,
+		av1_ws.side_size / 1024, &av1_ws.side_paddr);
 	return 0;
 }
 
@@ -1453,14 +1453,14 @@ int aml_av1_feed(struct aml_vdec_hw *hw, const char *fw_name, u32 kick)
 
 void aml_av1_dump_stream_state(struct aml_vdec_hw *hw)
 {
-	dev_info(hw->dev,
-		 "av1: fifo start %08x end %08x rd %08x wr %08x level %08x shifted %08x\n",
-		 read_dos_reg(hw, HEVC_STREAM_START_ADDR),
-		 read_dos_reg(hw, HEVC_STREAM_END_ADDR),
-		 read_dos_reg(hw, HEVC_STREAM_RD_PTR),
-		 read_dos_reg(hw, HEVC_STREAM_WR_PTR),
-		 read_dos_reg(hw, HEVC_STREAM_LEVEL),
-		 read_dos_reg(hw, HEVC_SHIFT_BYTE_COUNT));
+	dev_dbg(hw->dev,
+		"av1: fifo start %08x end %08x rd %08x wr %08x level %08x shifted %08x\n",
+		read_dos_reg(hw, HEVC_STREAM_START_ADDR),
+		read_dos_reg(hw, HEVC_STREAM_END_ADDR),
+		read_dos_reg(hw, HEVC_STREAM_RD_PTR),
+		read_dos_reg(hw, HEVC_STREAM_WR_PTR),
+		read_dos_reg(hw, HEVC_STREAM_LEVEL),
+		read_dos_reg(hw, HEVC_SHIFT_BYTE_COUNT));
 }
 
 /*
@@ -1481,13 +1481,13 @@ void aml_av1_dump_ucode_output(struct aml_vdec_hw *hw)
 	lmem = av1_ws.side_vaddr + (av1_ws.lmem - av1_ws.side_paddr);
 
 	for (i = 0; i < 8; i++)
-		dev_info(hw->dev, "av1: rpm[%02d] %08x %08x %08x %08x\n",
-			 i * 4, rpm[i * 4], rpm[i * 4 + 1],
-			 rpm[i * 4 + 2], rpm[i * 4 + 3]);
+		dev_dbg(hw->dev, "av1: rpm[%02d] %08x %08x %08x %08x\n",
+			i * 4, rpm[i * 4], rpm[i * 4 + 1],
+			rpm[i * 4 + 2], rpm[i * 4 + 3]);
 	for (i = 0; i < 4; i++)
-		dev_info(hw->dev, "av1: lmem[%02d] %08x %08x %08x %08x\n",
-			 i * 4, lmem[i * 4], lmem[i * 4 + 1],
-			 lmem[i * 4 + 2], lmem[i * 4 + 3]);
+		dev_dbg(hw->dev, "av1: lmem[%02d] %08x %08x %08x %08x\n",
+			i * 4, lmem[i * 4], lmem[i * 4 + 1],
+			lmem[i * 4 + 2], lmem[i * 4 + 3]);
 }
 
 /*
@@ -1541,8 +1541,8 @@ void aml_av1_dump_params(struct aml_vdec_hw *hw)
 			p[i + j] = raw[i + 3 - j];
 
 	for (i = 0; i < ARRAY_SIZE(fields); i++)
-		dev_info(hw->dev, "av1: param %-18s = %u (0x%x)\n",
-			 fields[i].name, p[fields[i].idx], p[fields[i].idx]);
+		dev_dbg(hw->dev, "av1: param %-18s = %u (0x%x)\n",
+			fields[i].name, p[fields[i].idx], p[fields[i].idx]);
 }
 
 /*
@@ -2629,11 +2629,11 @@ void aml_av1_dump_output(struct aml_vdec_hw *hw)
 		if (hdr[i])
 			hdr_nz++;
 
-	dev_info(hw->dev,
-		 "av1: body %zu/%zu bytes non-zero, header %zu/%zu non-zero\n",
-		 nz, av1_ws.body_size, hdr_nz, av1_slot_hdr_size);
-	dev_info(hw->dev, "av1: body[0..15] %*ph\n", 16, body);
-	dev_info(hw->dev, "av1: hdr [0..15] %*ph\n", 16, hdr);
+	dev_dbg(hw->dev,
+		"av1: body %zu/%zu bytes non-zero, header %zu/%zu non-zero\n",
+		nz, av1_ws.body_size, hdr_nz, av1_slot_hdr_size);
+	dev_dbg(hw->dev, "av1: body[0..15] %*ph\n", 16, body);
+	dev_dbg(hw->dev, "av1: hdr [0..15] %*ph\n", 16, hdr);
 }
 
 int aml_av1_save_nv12(struct aml_vdec_hw *hw, const char *path, bool append)
@@ -2658,8 +2658,8 @@ int aml_av1_save_nv12(struct aml_vdec_hw *hw, const char *path, bool append)
 	for (i = 0; i < len; i++)
 		if (y[i])
 			nz++;
-	dev_info(hw->dev, "av1: nv12 %zu/%zu non-zero, Y[0..15] %*ph\n",
-		 nz, len, 16, y);
+	dev_dbg(hw->dev, "av1: nv12 %zu/%zu non-zero, Y[0..15] %*ph\n",
+		nz, len, 16, y);
 
 	f = filp_open(path, O_WRONLY | O_CREAT |
 		      (append ? O_APPEND : O_TRUNC), 0644);
@@ -2669,7 +2669,7 @@ int aml_av1_save_nv12(struct aml_vdec_hw *hw, const char *path, bool append)
 		pos = i_size_read(file_inode(f));
 	kernel_write(f, y, len, &pos);
 	filp_close(f, NULL);
-	dev_info(hw->dev, "av1: wrote %zu bytes of NV12 to %s\n", len, path);
+	dev_dbg(hw->dev, "av1: wrote %zu bytes of NV12 to %s\n", len, path);
 	return 0;
 }
 
