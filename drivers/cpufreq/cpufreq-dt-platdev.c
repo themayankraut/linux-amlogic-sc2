@@ -115,6 +115,10 @@ static const struct of_device_id blocklist[] __initconst = {
 	{ .compatible = "allwinner,sun50i-h618", },
 	{ .compatible = "allwinner,sun50i-h700", },
 
+#if IS_ENABLED(CONFIG_ARM_AMLOGIC_SC2_CPUFREQ)
+	{ .compatible = "amlogic,sc2", },
+#endif
+
 	{ .compatible = "apple,arm-platform", },
 
 	{ .compatible = "arm,vexpress", },

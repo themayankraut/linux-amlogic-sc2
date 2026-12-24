@@ -3,6 +3,20 @@
 # ARM CPU Frequency scaling drivers
 #
 
+config ARM_AMLOGIC_SC2_CPUFREQ
+	tristate "Amlogic SC2 CPU voltages per speed bin"
+	depends on ARCH_MESON || COMPILE_TEST
+	depends on MESON_SM && CPUFREQ_DT
+	select PM_OPP
+	default ARCH_MESON
+	help
+	  This reads the speed bin of the Amlogic SC2 from the secure
+	  firmware, selects the matching CPU voltages from the device tree
+	  and starts cpufreq-dt.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called amlogic-sc2-cpufreq.
+
 config ARM_ALLWINNER_SUN50I_CPUFREQ_NVMEM
 	tristate "Allwinner nvmem based SUN50I CPUFreq driver"
 	depends on ARCH_SUNXI || COMPILE_TEST
