@@ -667,7 +667,14 @@ static int vdec_try_fmt_mp(struct aml_vdec_ctx *ctx, enum v4l2_buf_type type,
 	 * same nominal size once the picture is small.
 	 */
 	if (V4L2_TYPE_IS_OUTPUT(type) && !pix_mp->plane_fmt[0].sizeimage) {
-		u32 size = (pix_mp->height * pix_mp->width * 3) / 2;
+		/*
+		 * The size of a raw picture is no bound on a compressed one,
+		 * only a generous guess, and at 4K it costs 12 MiB of CMA
+		 * per buffer.  Cap the default; a client that expects
+		 * larger pictures sets the size itself.
+		 */
+		u32 size = min_t(u32, (pix_mp->height * pix_mp->width * 3) / 2,
+			       AML_VDEC_MAX_BITSTREAM_SIZE);
 
 		if ((dec_fmt->fourcc == V4L2_PIX_FMT_AV1_FRAME ||
 		     dec_fmt->fourcc == V4L2_PIX_FMT_VP9_FRAME ||

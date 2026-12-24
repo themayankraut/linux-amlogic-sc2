@@ -29,6 +29,9 @@
 #define AML_VDEC_4K_MAX_H     2304U
 #define AML_VDEC_4K_MAX_W     4096U
 
+/* Default upper bound of an OUTPUT buffer, one compressed picture */
+#define AML_VDEC_MAX_BITSTREAM_SIZE	SZ_4M
+
 struct aml_vdec_ctx;
 /**
  * enum aml_fmt_type - Type of format type
