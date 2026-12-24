@@ -6,10 +6,12 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/cpufreq.h>
 #include <linux/export.h>
 #include <linux/iopoll.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
+#include <linux/moduleparam.h>
 
 #include <drm/drm_modes.h>
 
@@ -1125,6 +1127,74 @@ static void meson_venc_vrr_end_frame(struct meson_drm *priv)
 	meson_venc_vrr_write_last_line(priv, last);
 }
 
+/*
+ * JMSC200A product patch, not for upstream as is: a new frame ends the
+ * current one from the commit worker, so the frame spacing follows the CPU
+ * clock. Under
+ * schedutil, between flips the CPU idles at a low step and the spacing
+ * varies by 0.2-0.7 ms (sd); at the top step by about 0.01 ms. Hold a
+ * minimum CPU frequency while VRR is active, nothing otherwise.
+ */
+static unsigned int vrr_cpu_min_khz = 1000000;
+module_param(vrr_cpu_min_khz, uint, 0644);
+MODULE_PARM_DESC(vrr_cpu_min_khz,
+		 "Minimum CPU frequency in kHz while VRR is active (0 = none, read when VRR starts)");
+
+static void meson_venc_vrr_cpu_floor(struct meson_drm *priv, bool on)
+{
+	unsigned int khz = READ_ONCE(vrr_cpu_min_khz);
+	unsigned int n = priv->venc.vrr_cpu_qos_count;
+	int cpu;
+
+	if (on && khz && n)
+		return;
+
+	while (n--) {
+		freq_qos_remove_request(&priv->venc.vrr_cpu_qos[n]);
+		cpufreq_cpu_put(priv->venc.vrr_cpu_policy[n]);
+	}
+	priv->venc.vrr_cpu_qos_count = 0;
+
+	if (!on || !khz)
+		return;
+
+	for_each_online_cpu(cpu) {
+		unsigned int i = priv->venc.vrr_cpu_qos_count;
+		struct cpufreq_policy *policy;
+
+		if (i == ARRAY_SIZE(priv->venc.vrr_cpu_qos))
+			break;
+
+		/* One request per policy, on its managing CPU */
+		policy = cpufreq_cpu_get(cpu);
+		if (!policy)
+			continue;
+		if (policy->cpu != cpu ||
+		    freq_qos_add_request(&policy->constraints,
+					 &priv->venc.vrr_cpu_qos[i],
+					 FREQ_QOS_MIN, khz) < 0) {
+			cpufreq_cpu_put(policy);
+			continue;
+		}
+		priv->venc.vrr_cpu_policy[i] = policy;
+		priv->venc.vrr_cpu_qos_count++;
+	}
+}
+
+/**
+ * meson_venc_vrr_update_cpu_floor() - Follow the VRR state with the CPU floor
+ * @priv: the meson DRM device
+ *
+ * Called after meson_venc_vrr_set() on every commit of the CRTC.
+ *
+ * Context: Process context.
+ */
+void meson_venc_vrr_update_cpu_floor(struct meson_drm *priv)
+{
+	meson_venc_vrr_cpu_floor(priv, READ_ONCE(priv->venc.vrr_vtotal_max));
+}
+EXPORT_SYMBOL_GPL(meson_venc_vrr_update_cpu_floor);
+
 /**
  * meson_venc_vrr_set() - Start or stop stretching the frames
  * @priv: the meson DRM device
@@ -1257,6 +1327,7 @@ void meson_venc_vrr_flip(struct meson_drm *priv)
 void meson_venc_vrr_disable(struct meson_drm *priv)
 {
 	meson_venc_vrr_reset(priv, NULL, false);
+	meson_venc_vrr_cpu_floor(priv, false);
 }
 EXPORT_SYMBOL_GPL(meson_venc_vrr_disable);
 

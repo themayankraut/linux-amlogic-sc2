@@ -9,11 +9,13 @@
 
 #include <linux/device.h>
 #include <linux/of.h>
+#include <linux/pm_qos.h>
 #include <linux/regmap.h>
 #include <linux/spinlock.h>
 
 struct drm_crtc;
 struct clk;
+struct cpufreq_policy;
 struct drm_device;
 struct drm_plane;
 struct hdmi_spd_infoframe;
@@ -177,6 +179,11 @@ struct meson_drm {
 		bool hdmi_repeat;
 		bool venc_repeat;
 		bool hdmi_use_enci;
+
+		/* CPU frequency floor while VRR is active, one per policy */
+		struct freq_qos_request vrr_cpu_qos[4];
+		struct cpufreq_policy *vrr_cpu_policy[4];
+		unsigned int vrr_cpu_qos_count;
 
 		spinlock_t vrr_lock;		/* protects the vrr_* fields */
 		unsigned int vrr_vtotal;	/* nominal frame, 0: cannot vary */

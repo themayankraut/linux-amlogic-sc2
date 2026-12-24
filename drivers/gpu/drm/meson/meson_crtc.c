@@ -247,6 +247,7 @@ static void meson_crtc_atomic_flush(struct drm_crtc *crtc,
 
 	meson_venc_vrr_set(priv, meson_encoder_hdmi_update_vrr(priv, crtc_state));
 	meson_venc_vrr_flip(priv);
+	meson_venc_vrr_update_cpu_floor(priv);
 }
 
 static const struct drm_crtc_helper_funcs meson_crtc_helper_funcs = {
