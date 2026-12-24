@@ -111,10 +111,20 @@
 			pmsg-size = <0x10000>;
 		};
 
+		/*
+		 * 4K video needs about 450 MiB of contiguous memory: the
+		 * decoder's compressed reference frames (17 MiB each at
+		 * 10-bit, 8 to 10 of them), the NV12 frames userspace holds
+		 * as references and for display (12 MiB each, about 14), the
+		 * bitstream buffers and the scanout buffers of the GUI plane.
+		 * Amlogic's firmware reserves 504 MiB for its codec memory
+		 * manager on this board. The area stays reusable: movable
+		 * pages fill it while no video plays.
+		 */
 		linux,cma {
 			compatible = "shared-dma-pool";
 			reusable;
-			size = <0x0 0x10000000>;
+			size = <0x0 0x20000000>;
 			alignment = <0x0 0x400000>;
 			linux,cma-default;
 		};
