@@ -8,6 +8,8 @@
 #include <linux/bitfield.h>
 #include <linux/export.h>
 #include <linux/iopoll.h>
+#include <linux/ktime.h>
+#include <linux/math64.h>
 
 #include <drm/drm_modes.h>
 
@@ -1000,9 +1002,16 @@ EXPORT_SYMBOL_GPL(meson_venc_hdmi_supported_vic);
  */
 #define MESON_VENC_VRR_LINE_MARGIN	4
 
+/* Low framerate compensation margins, the values of amdgpu */
+#define MESON_VENC_LFC_MAX_MARGIN_NS	(2500 * NSEC_PER_USEC)
+#define MESON_VENC_LFC_DRIFT_NS		(2000 * NSEC_PER_USEC)
+
+/* @mode: the mode if its frames can vary, otherwise NULL */
 static void meson_venc_vrr_reset(struct meson_drm *priv,
-				 unsigned int vtotal, bool vso_tail)
+				 const struct drm_display_mode *mode,
+				 bool vso_tail)
 {
+	unsigned int vtotal = mode ? mode->vtotal : 0;
 	unsigned long flags;
 
 	spin_lock_irqsave(&priv->venc.vrr_lock, flags);
@@ -1010,7 +1019,76 @@ static void meson_venc_vrr_reset(struct meson_drm *priv,
 	priv->venc.vrr_vtotal_max = 0;
 	priv->venc.vrr_last_line = vtotal ? vtotal - 1 : 0;
 	priv->venc.vrr_vso_tail = vso_tail;
+	priv->venc.vrr_line_ps = mode ?
+		DIV_ROUND_CLOSEST_ULL(mode->htotal * 1000000000ULL,
+				      mode->clock) : 0;
 	spin_unlock_irqrestore(&priv->venc.vrr_lock, flags);
+}
+
+static unsigned int meson_venc_vrr_lines(struct meson_drm *priv, u64 ns)
+{
+	return div_u64(min_t(u64, ns, NSEC_PER_SEC) * 1000,
+		       priv->venc.vrr_line_ps);
+}
+
+/*
+ * Called with vrr_lock held, for a new frame @frame lines after the
+ * previous one. When frames come slower than the lowest refresh rate
+ * allows, show each of them as several frames of equal length close to the
+ * middle of the range: all but the last one fixed, the last one variable,
+ * so the next new frame ends it on time. This is amdgpu's below the range
+ * logic, with the same hysteresis and drift margins.
+ */
+static void meson_venc_vrr_lfc(struct meson_drm *priv, unsigned int frame)
+{
+	unsigned int min = priv->venc.vrr_vtotal;
+	unsigned int max = priv->venc.vrr_vtotal_max;
+	unsigned int mid = (min + max) / 2;
+	unsigned int mult = priv->venc.vrr_lfc_mult;
+	unsigned int margin, max_frame, m_ceil, m_floor, d_ceil, d_floor, m;
+
+	priv->venc.vrr_lfc_frames = 0;
+
+	/* Needs room for two frames in the range */
+	if (max < 2 * min)
+		return;
+
+	margin = min(max - 2 * min,
+		     meson_venc_vrr_lines(priv, MESON_VENC_LFC_MAX_MARGIN_NS));
+	max_frame = max - margin;
+
+	if (frame + margin / 2 < max_frame) {
+		priv->venc.vrr_lfc_mult = 0;
+		return;
+	}
+	if (!mult && frame <= max_frame + margin / 2)
+		return;
+
+	m_ceil = DIV_ROUND_UP(frame, mid);
+	m_floor = frame / mid;
+	d_ceil = abs_diff(mid, frame / m_ceil);
+	d_floor = m_floor ? abs_diff(mid, frame / m_floor) : UINT_MAX;
+
+	if (frame / m_ceil < min)
+		m = m_floor;
+	else if (m_floor < 2)
+		m = m_ceil;
+	else
+		m = d_ceil < d_floor ? m_ceil : m_floor;
+
+	/* Keep the multiplier unless it drifts away from the middle */
+	if (mult && abs_diff(d_ceil, d_floor) <
+		    meson_venc_vrr_lines(priv, MESON_VENC_LFC_DRIFT_NS) &&
+	    frame / mult < max_frame && frame / mult > min)
+		m = mult;
+
+	if (m > 1 && frame / m < min)
+		m--;
+	m = max(m, 1U);
+
+	priv->venc.vrr_lfc_mult = m;
+	priv->venc.vrr_lfc_lines = clamp(frame / m, min, max);
+	priv->venc.vrr_lfc_frames = m - 1;
 }
 
 static unsigned int meson_venc_encp_line(struct meson_drm *priv)
@@ -1058,8 +1136,8 @@ static void meson_venc_vrr_end_frame(struct meson_drm *priv)
  * is done per frame: every frame starts with the last line at
  * @vtotal_max - 1 (meson_venc_vrr_vsync()) and a new frame from userspace
  * ends it early (meson_venc_vrr_flip()), never before the nominal length.
- * Frames longer than @vtotal_max are not doubled; the frame is repeated at
- * the lowest rate.
+ * New frames that come slower than @vtotal_max allows are shown several
+ * times, see meson_venc_vrr_lfc().
  *
  * The OSD FIFO hold lines and the vsync interrupt stay as set up for the
  * nominal mode: only lines before the start of the frame are added.
@@ -1085,6 +1163,9 @@ void meson_venc_vrr_set(struct meson_drm *priv, unsigned int vtotal_max)
 	}
 
 	priv->venc.vrr_vtotal_max = vtotal_max;
+	priv->venc.vrr_last_flip_ns = 0;
+	priv->venc.vrr_lfc_mult = 0;
+	priv->venc.vrr_lfc_frames = 0;
 
 	/* Starting: the next frame start applies the longest frame */
 	if (vtotal_max) {
@@ -1125,14 +1206,20 @@ EXPORT_SYMBOL_GPL(meson_venc_vrr_set);
  * @priv: the meson DRM device
  *
  * Called from the vsync interrupt, at the start of a frame: hold the frame
- * until a new one is queued, up to the longest frame.
+ * until a new one is queued, up to the longest frame, or give it the fixed
+ * length of an inserted frame.
  */
 void meson_venc_vrr_vsync(struct meson_drm *priv)
 {
 	spin_lock(&priv->venc.vrr_lock);
-	if (priv->venc.vrr_vtotal_max)
+	if (priv->venc.vrr_vtotal_max && priv->venc.vrr_lfc_frames) {
+		priv->venc.vrr_lfc_frames--;
+		meson_venc_vrr_write_last_line(priv,
+					       priv->venc.vrr_lfc_lines - 1);
+	} else if (priv->venc.vrr_vtotal_max) {
 		meson_venc_vrr_write_last_line(priv,
 					       priv->venc.vrr_vtotal_max - 1);
+	}
 	spin_unlock(&priv->venc.vrr_lock);
 }
 
@@ -1141,15 +1228,22 @@ void meson_venc_vrr_vsync(struct meson_drm *priv)
  * @priv: the meson DRM device
  *
  * Called when a new frame has been queued for the next vsync: end the
- * current frame once it has its nominal length.
+ * current frame once it has its nominal length, and plan the frames
+ * inserted after the new one.
  */
 void meson_venc_vrr_flip(struct meson_drm *priv)
 {
+	u64 now = ktime_get_ns();
 	unsigned long flags;
 
 	spin_lock_irqsave(&priv->venc.vrr_lock, flags);
-	if (priv->venc.vrr_vtotal_max)
+	if (priv->venc.vrr_vtotal_max) {
+		meson_venc_vrr_lfc(priv, priv->venc.vrr_last_flip_ns ?
+				   meson_venc_vrr_lines(priv, now -
+						priv->venc.vrr_last_flip_ns) : 0);
 		meson_venc_vrr_end_frame(priv);
+		priv->venc.vrr_last_flip_ns = now;
+	}
 	spin_unlock_irqrestore(&priv->venc.vrr_lock, flags);
 }
 
@@ -1162,7 +1256,7 @@ void meson_venc_vrr_flip(struct meson_drm *priv)
  */
 void meson_venc_vrr_disable(struct meson_drm *priv)
 {
-	meson_venc_vrr_reset(priv, 0, false);
+	meson_venc_vrr_reset(priv, NULL, false);
 }
 EXPORT_SYMBOL_GPL(meson_venc_vrr_disable);
 
@@ -1257,7 +1351,7 @@ void meson_venc_hdmi_mode_set(struct meson_drm *priv, int vic,
 	unsigned int vsync_lines;
 	u32 reg;
 
-	meson_venc_vrr_reset(priv, 0, false);
+	meson_venc_vrr_reset(priv, NULL, false);
 
 	/* Use VENCI for 480i and 576i and double HDMI pixels */
 	if (mode->flags & DRM_MODE_FLAG_DBLCLK) {
@@ -1807,7 +1901,7 @@ void meson_venc_hdmi_mode_set(struct meson_drm *priv, int vic,
 		/* The front porch of the timing modes is the counter tail */
 		if (vmode == &vmode_dmt &&
 		    !(mode->flags & DRM_MODE_FLAG_INTERLACE))
-			meson_venc_vrr_reset(priv, mode->vtotal,
+			meson_venc_vrr_reset(priv, mode,
 					     vs_bline_evn == mode->vtotal - 1);
 	}
 
@@ -2294,7 +2388,7 @@ void meson_venc_init(struct meson_drm *priv)
 	/* Disable VSync IRQ */
 	meson_venc_disable_vsync(priv);
 
-	meson_venc_vrr_reset(priv, 0, false);
+	meson_venc_vrr_reset(priv, NULL, false);
 
 	priv->venc.current_mode = MESON_VENC_MODE_NONE;
 }

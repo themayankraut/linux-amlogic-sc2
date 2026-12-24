@@ -183,6 +183,11 @@ struct meson_drm {
 		unsigned int vrr_vtotal_max;	/* longest frame, 0: VRR is off */
 		unsigned int vrr_last_line;	/* ENCP_VIDEO_MAX_LNCNT */
 		bool vrr_vso_tail;		/* HDMI vsync on the last line */
+		unsigned int vrr_line_ps;	/* duration of a line */
+		u64 vrr_last_flip_ns;		/* previous new frame, 0: none */
+		unsigned int vrr_lfc_mult;	/* frames per new frame, 0: off */
+		unsigned int vrr_lfc_lines;	/* length of the inserted frames */
+		unsigned int vrr_lfc_frames;	/* inserted frames still to come */
 	} venc;
 
 	struct {
