@@ -1771,9 +1771,12 @@ static int h264_config_decode_buf(struct aml_vdec_hw *hw,
 	else
 		use_mode_8x8_flag = 0;
 
-	read_poll_timeout(read_dos_reg, reg_val,
-			  !(reg_val & 0x800),
-			  10, 0, true, hw, H264_CO_MB_RW_CTL);
+	/* the colocated write of the previous picture has to be finished */
+	if (read_poll_timeout(read_dos_reg, reg_val, !(reg_val & 0x800),
+			      10, 20000, true, hw, H264_CO_MB_RW_CTL))
+		dev_warn_ratelimited(hw->dev,
+				     "h264: colocated write still busy (%x)\n",
+				     reg_val);
 
 	/* col buf for curr frame */
 	colocate_adr_offset = COL_SIZE_FOR_ONE_MB;
