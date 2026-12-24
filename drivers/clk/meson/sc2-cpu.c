@@ -582,19 +582,39 @@ static struct sc2_cpu_clk_dyn_nb_data sc2_cpu_clk_dyn0_nb_data = {
 	.nb.notifier_call = sc2_cpu_clk_dyn_notifier_cb,
 };
 
+struct sc2_cpu_clk_sys_pll_nb_data {
+	struct notifier_block nb;
+	struct device *dev;
+	unsigned long new_rate;
+};
+
 /*
  * The system PLL can be reprogrammed while the CPU runs from it: move the CPU
- * to the dynamic path for the change and back afterwards, as on G12A.
+ * to the dynamic path for the change and back afterwards, as on G12A. The
+ * firmware may not set the requested rate (it then falls back to 24 MHz), and
+ * the clock core sends the post-change notification anyway: only move back if
+ * the PLL runs at the requested rate.
  */
 static int sc2_cpu_clk_sys_pll_notifier_cb(struct notifier_block *nb,
 					   unsigned long event, void *data)
 {
+	struct sc2_cpu_clk_sys_pll_nb_data *nb_data =
+		container_of(nb, struct sc2_cpu_clk_sys_pll_nb_data, nb);
+	struct clk_notifier_data *ndata = data;
+
 	switch (event) {
 	case PRE_RATE_CHANGE:
+		nb_data->new_rate = ndata->new_rate;
 		clk_hw_set_parent(&sc2_cpu_clk.hw, &sc2_cpu_clk_dyn.hw);
 		udelay(100);
 		return NOTIFY_OK;
 	case POST_RATE_CHANGE:
+		if (ndata->new_rate != nb_data->new_rate) {
+			dev_err(nb_data->dev,
+				"system PLL at %lu Hz instead of %lu Hz, CPU stays on the dynamic clock\n",
+				ndata->new_rate, nb_data->new_rate);
+			return NOTIFY_OK;
+		}
 		clk_hw_set_parent(&sc2_cpu_clk.hw,
 				  clk_hw_get_parent_by_index(&sc2_cpu_clk.hw, 1));
 		udelay(100);
@@ -604,8 +624,8 @@ static int sc2_cpu_clk_sys_pll_notifier_cb(struct notifier_block *nb,
 	}
 }
 
-static struct notifier_block sc2_cpu_clk_sys_pll_nb = {
-	.notifier_call = sc2_cpu_clk_sys_pll_notifier_cb,
+static struct sc2_cpu_clk_sys_pll_nb_data sc2_cpu_clk_sys_pll_nb_data = {
+	.nb.notifier_call = sc2_cpu_clk_sys_pll_notifier_cb,
 };
 
 static int sc2_cpu_clkc_register_notifier(struct device *dev,
@@ -690,7 +710,9 @@ static int sc2_cpu_clkc_probe(struct platform_device *pdev)
 	if (IS_ERR(sys_pll))
 		return dev_err_probe(dev, PTR_ERR(sys_pll), "no system PLL\n");
 
-	ret = devm_clk_notifier_register(dev, sys_pll, &sc2_cpu_clk_sys_pll_nb);
+	sc2_cpu_clk_sys_pll_nb_data.dev = dev;
+	ret = devm_clk_notifier_register(dev, sys_pll,
+					 &sc2_cpu_clk_sys_pll_nb_data.nb);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register the PLL notifier\n");
 
