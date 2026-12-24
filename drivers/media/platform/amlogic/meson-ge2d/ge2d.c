@@ -272,8 +272,8 @@ static void ge2d_hw_start(struct meson_ge2d *ge2d)
 	/* Start */
 	regmap_write(ge2d->map, GE2D_CMD_CTRL,
 		     (ctx->xy_swap ? GE2D_DST_XY_SWAP : 0) |
-		     (ctx->hflip ? GE2D_SRC1_Y_REV : 0) |
-		     (ctx->vflip ? GE2D_SRC1_X_REV : 0) |
+		     (ctx->hflip ? GE2D_SRC1_X_REV : 0) |
+		     (ctx->vflip ? GE2D_SRC1_Y_REV : 0) |
 		     GE2D_CBUS_CMD_WR);
 }
 
