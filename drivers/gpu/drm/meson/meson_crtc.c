@@ -682,6 +682,9 @@ void meson_crtc_irq(struct meson_drm *priv)
 				priv->io_base + _REG(VPP_HSC_PHASE_CTRL));
 		writel_relaxed(0x42, priv->io_base + _REG(VPP_SCALE_COEF_IDX));
 
+		if (meson_vpu_is_g12a_gen(priv))
+			meson_viu_g12a_set_vd1_csc(priv, priv->viu.vd1_csc);
+
 		/* Enable VD1 */
 		if (meson_crtc->enable_vd1)
 			meson_crtc->enable_vd1(priv);

@@ -11,6 +11,7 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_blend.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_device.h>
 #include <drm/drm_fb_dma_helper.h>
 #include <drm/drm_fourcc.h>
@@ -515,6 +516,17 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
 	priv->viu.vpp_vsc_start_phase_step = ratio_y << 6;
 }
 
+static enum meson_viu_vd1_csc
+meson_overlay_csc(const struct drm_plane_state *state)
+{
+	bool full = state->color_range == DRM_COLOR_YCBCR_FULL_RANGE;
+
+	if (state->color_encoding == DRM_COLOR_YCBCR_BT601)
+		return full ? MESON_VIU_VD1_CSC_601F : MESON_VIU_VD1_CSC_601L;
+
+	return full ? MESON_VIU_VD1_CSC_709F : MESON_VIU_VD1_CSC_NONE;
+}
+
 static void meson_overlay_atomic_update(struct drm_plane *plane,
 					struct drm_atomic_commit *state)
 {
@@ -595,6 +607,8 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
 
 	/* Setup scaler params */
 	meson_overlay_setup_scaler_params(priv, plane, interlace_mode);
+
+	priv->viu.vd1_csc = meson_overlay_csc(new_state);
 
 	priv->viu.vd1_if0_repeat_loop = 0;
 	priv->viu.vd1_if0_luma0_rpt_pat = interlace_mode ? 8 : 0;
@@ -939,6 +953,21 @@ int meson_overlay_create(struct meson_drm *priv)
 
 	/* For now, VD Overlay plane is always on the back */
 	drm_plane_create_zpos_immutable_property(plane, 0);
+
+	/* The G12A generation converts the YCbCr variants with a matrix */
+	if (meson_vpu_is_g12a_gen(priv)) {
+		u32 encodings = BIT(DRM_COLOR_YCBCR_BT601) |
+				BIT(DRM_COLOR_YCBCR_BT709);
+		u32 ranges = BIT(DRM_COLOR_YCBCR_LIMITED_RANGE) |
+			     BIT(DRM_COLOR_YCBCR_FULL_RANGE);
+		int ret;
+
+		ret = drm_plane_create_color_properties(plane, encodings, ranges,
+							DRM_COLOR_YCBCR_BT709,
+							DRM_COLOR_YCBCR_LIMITED_RANGE);
+		if (ret)
+			return ret;
+	}
 
 	priv->overlay_plane = plane;
 

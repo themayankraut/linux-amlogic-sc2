@@ -71,4 +71,15 @@ void meson_viu_init(struct meson_drm *priv);
 
 u32 meson_vd_reg(struct meson_drm *priv, u32 reg);
 
+/* Conversion of the VD1 video layer to limited range BT.709 YCbCr */
+enum meson_viu_vd1_csc {
+	MESON_VIU_VD1_CSC_NONE,		/* limited range BT.709 */
+	MESON_VIU_VD1_CSC_601L,		/* limited range BT.601 */
+	MESON_VIU_VD1_CSC_601F,		/* full range BT.601 */
+	MESON_VIU_VD1_CSC_709F,		/* full range BT.709 */
+};
+
+void meson_viu_g12a_set_vd1_csc(struct meson_drm *priv,
+				enum meson_viu_vd1_csc csc);
+
 #endif /* __MESON_VIU_H */

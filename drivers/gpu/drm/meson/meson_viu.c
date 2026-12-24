@@ -78,6 +78,84 @@ static int eotf_bypass_coeff[EOTF_COEFF_SIZE] = {
 	EOTF_COEFF_RIGHTSHIFT /* right shift */
 };
 
+/*
+ * YCbCr to limited range BT.709 YCbCr, on 10-bit values: the pre offset
+ * is added to the input, the result of the 3x3 product to the offset.
+ * The VPP blends the video layers with the OSD in limited range BT.709
+ * YCbCr, the output of the OSD matrix above.
+ */
+static const int vd1_csc_coeff[][MATRIX_5X3_COEF_SIZE] = {
+	[MESON_VIU_VD1_CSC_601L] = {
+		-64, -512, -512, /* pre offset */
+		COEFF_NORM(1.0),	COEFF_NORM(-0.115550),	COEFF_NORM(-0.207938),
+		COEFF_NORM(0.0),	COEFF_NORM(1.018640),	COEFF_NORM(0.114618),
+		COEFF_NORM(0.0),	COEFF_NORM(0.075049),	COEFF_NORM(1.025327),
+		0, 0, 0,
+		0, 0, 0,
+		64, 512, 512, /* offset */
+		0, 0, 0
+	},
+	[MESON_VIU_VD1_CSC_601F] = {
+		0, -512, -512, /* pre offset */
+		COEFF_NORM(0.856305),	COEFF_NORM(-0.101205),	COEFF_NORM(-0.182123),
+		COEFF_NORM(0.0),	COEFF_NORM(0.892181),	COEFF_NORM(0.100389),
+		COEFF_NORM(0.0),	COEFF_NORM(0.065732),	COEFF_NORM(0.898038),
+		0, 0, 0,
+		0, 0, 0,
+		64, 512, 512, /* offset */
+		0, 0, 0
+	},
+	[MESON_VIU_VD1_CSC_709F] = {
+		0, -512, -512, /* pre offset */
+		COEFF_NORM(0.856305),	COEFF_NORM(0.0),	COEFF_NORM(0.0),
+		COEFF_NORM(0.0),	COEFF_NORM(0.875855),	COEFF_NORM(0.0),
+		COEFF_NORM(0.0),	COEFF_NORM(0.0),	COEFF_NORM(0.875855),
+		0, 0, 0,
+		0, 0, 0,
+		64, 512, 512, /* offset */
+		0, 0, 0
+	},
+};
+
+/* Called from the vsync interrupt, with the other VD1 registers */
+void meson_viu_g12a_set_vd1_csc(struct meson_drm *priv,
+				enum meson_viu_vd1_csc csc)
+{
+	const int *m;
+
+	if (csc == MESON_VIU_VD1_CSC_NONE || csc >= ARRAY_SIZE(vd1_csc_coeff)) {
+		writel_bits_relaxed(BIT(0), 0,
+				    priv->io_base + _REG(VPP_VD1_MATRIX_EN_CTRL));
+		return;
+	}
+
+	m = vd1_csc_coeff[csc];
+
+	writel_relaxed(((m[0] & 0xfff) << 16) | (m[1] & 0xfff),
+		       priv->io_base + _REG(VPP_VD1_MATRIX_PRE_OFFSET0_1));
+	writel_relaxed(m[2] & 0xfff,
+		       priv->io_base + _REG(VPP_VD1_MATRIX_PRE_OFFSET2));
+	writel_relaxed(((m[3] & 0x1fff) << 16) | (m[4] & 0x1fff),
+		       priv->io_base + _REG(VPP_VD1_MATRIX_COEF00_01));
+	writel_relaxed(((m[5] & 0x1fff) << 16) | (m[6] & 0x1fff),
+		       priv->io_base + _REG(VPP_VD1_MATRIX_COEF02_10));
+	writel_relaxed(((m[7] & 0x1fff) << 16) | (m[8] & 0x1fff),
+		       priv->io_base + _REG(VPP_VD1_MATRIX_COEF11_12));
+	writel_relaxed(((m[9] & 0x1fff) << 16) | (m[10] & 0x1fff),
+		       priv->io_base + _REG(VPP_VD1_MATRIX_COEF20_21));
+	writel_relaxed(m[11] & 0x1fff,
+		       priv->io_base + _REG(VPP_VD1_MATRIX_COEF22));
+	writel_relaxed(((m[18] & 0xfff) << 16) | (m[19] & 0xfff),
+		       priv->io_base + _REG(VPP_VD1_MATRIX_OFFSET0_1));
+	writel_relaxed(m[20] & 0xfff,
+		       priv->io_base + _REG(VPP_VD1_MATRIX_OFFSET2));
+	/* No right shift of the result */
+	writel_bits_relaxed(GENMASK(7, 5), 0,
+			    priv->io_base + _REG(VPP_VD1_MATRIX_CLIP));
+	writel_bits_relaxed(BIT(0), BIT(0),
+			    priv->io_base + _REG(VPP_VD1_MATRIX_EN_CTRL));
+}
+
 static void meson_viu_set_g12a_osd1_matrix(struct meson_drm *priv,
 					   int *m, bool csc_on)
 {
