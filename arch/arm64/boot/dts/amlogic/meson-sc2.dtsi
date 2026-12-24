@@ -783,8 +783,9 @@
 					     <GIC_SPI 93 IRQ_TYPE_EDGE_RISING>;
 				clocks = <&clkc_periphs CLKID_DOS>,
 					 <&clkc_periphs CLKID_VDEC_SEL>,
-					 <&clkc_periphs CLKID_HEVCF_SEL>;
-				clock-names = "dos", "vdec", "hevcf";
+					 <&clkc_periphs CLKID_HEVCF_SEL>,
+					 <&clkc_periphs CLKID_HEVCB_SEL>;
+				clock-names = "dos", "vdec", "hevcf", "hevcb";
 				power-domains = <&pwrc PWRC_SC2_DOS_VDEC_ID>,
 						<&pwrc PWRC_SC2_DOS_HEVC_ID>;
 				power-domain-names = "vdec", "hvdec";
