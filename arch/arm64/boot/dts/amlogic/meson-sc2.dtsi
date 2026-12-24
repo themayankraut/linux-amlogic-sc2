@@ -3,15 +3,16 @@
  * Amlogic SC2 (S905X4) SoC.
  *
  * The SC2 peripherals are S4 compatible (same register map for clocks, reset,
- * pinmux, GPIO interrupts, PWM, I2C, UART, MMC, Ethernet); SC2 has Cortex-A55
- * cores, a different pin set and power domain list, and three more UARTs.
+ * GPIO interrupts, PWM, I2C, UART, MMC, Ethernet); SC2 has Cortex-A55 cores,
+ * a different pin set and power domain list, and three more UARTs. The pin
+ * controller uses the A4 binding and driver.
  */
 
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/amlogic,pinctrl.h>
 #include <dt-bindings/phy/phy.h>
-#include <dt-bindings/gpio/amlogic,sc2-periphs-pinctrl.h>
 #include <dt-bindings/clock/amlogic,s4-pll-clkc.h>
 #include <dt-bindings/clock/amlogic,s4-peripherals-clkc.h>
 #include <dt-bindings/clock/amlogic,sc2-cpu-clkc.h>
@@ -375,146 +376,181 @@
 			};
 
 			periphs_pinctrl: pinctrl@4000 {
-				compatible = "amlogic,meson-sc2-periphs-pinctrl";
+				compatible = "amlogic,pinctrl-sc2", "amlogic,pinctrl-a4";
 				#address-cells = <2>;
 				#size-cells = <2>;
-				ranges;
+				ranges = <0x0 0x0 0x0 0x4000 0x0 0x2e0>;
 
-				gpio: bank@4000 {
-					reg = <0x0 0x4000 0x0 0x004c>,
-					      <0x0 0x40c0 0x0 0x0220>;
-					reg-names = "mux", "gpio";
+				gpioz: gpio@c0 {
+					reg = <0x0 0xc0 0x0 0x20>, <0x0 0x18 0x0 0x8>;
+					reg-names = "gpio", "mux";
 					gpio-controller;
 					#gpio-cells = <2>;
-					gpio-ranges = <&periphs_pinctrl 0 0 87>;
+					gpio-ranges = <&periphs_pinctrl 0 (AMLOGIC_GPIO_Z<<8) 16>;
 				};
 
-				emmc_pins: emmc-pins {
-					mux-0 {
-						groups = "emmc_nand_d0",
-							 "emmc_nand_d1",
-							 "emmc_nand_d2",
-							 "emmc_nand_d3",
-							 "emmc_nand_d4",
-							 "emmc_nand_d5",
-							 "emmc_nand_d6",
-							 "emmc_nand_d7",
-							 "emmc_cmd";
-						function = "emmc";
+				gpiox: gpio@100 {
+					reg = <0x0 0x100 0x0 0x30>, <0x0 0xc 0x0 0xc>;
+					reg-names = "gpio", "mux";
+					gpio-controller;
+					#gpio-cells = <2>;
+					gpio-ranges = <&periphs_pinctrl 0 (AMLOGIC_GPIO_X<<8) 20>;
+				};
+
+				gpioh: gpio@140 {
+					reg = <0x0 0x140 0x0 0x20>, <0x0 0x2c 0x0 0x8>;
+					reg-names = "gpio", "mux";
+					gpio-controller;
+					#gpio-cells = <2>;
+					gpio-ranges = <&periphs_pinctrl 0 (AMLOGIC_GPIO_H<<8) 9>;
+				};
+
+				gpiod: gpio@180 {
+					reg = <0x0 0x180 0x0 0x20>, <0x0 0x40 0x0 0x8>;
+					reg-names = "gpio", "mux";
+					gpio-controller;
+					#gpio-cells = <2>;
+					gpio-ranges = <&periphs_pinctrl 0 (AMLOGIC_GPIO_D<<8) 12>;
+				};
+
+				gpioe: gpio@1c0 {
+					reg = <0x0 0x1c0 0x0 0x20>, <0x0 0x48 0x0 0x4>;
+					reg-names = "gpio", "mux";
+					gpio-controller;
+					#gpio-cells = <2>;
+					gpio-ranges = <&periphs_pinctrl 0 (AMLOGIC_GPIO_E<<8) 3>;
+				};
+
+				gpioc: gpio@200 {
+					reg = <0x0 0x200 0x0 0x20>, <0x0 0x24 0x0 0x4>;
+					reg-names = "gpio", "mux";
+					gpio-controller;
+					#gpio-cells = <2>;
+					gpio-ranges = <&periphs_pinctrl 0 (AMLOGIC_GPIO_C<<8) 8>;
+				};
+
+				gpiob: gpio@240 {
+					reg = <0x0 0x240 0x0 0x20>, <0x0 0x0 0x0 0x8>;
+					reg-names = "gpio", "mux";
+					gpio-controller;
+					#gpio-cells = <2>;
+					gpio-ranges = <&periphs_pinctrl 0 (AMLOGIC_GPIO_B<<8) 16>;
+				};
+
+				/* GPIOA_14 and GPIOA_15 only, at the bits of pins 14 and 15 */
+				gpioa: gpio@280 {
+					reg = <0x0 0x280 0x0 0x20>, <0x0 0x34 0x0 0x8>;
+					reg-names = "gpio", "mux";
+					gpio-controller;
+					#gpio-cells = <2>;
+					gpio-ranges = <&periphs_pinctrl 0 (AMLOGIC_GPIO_A<<8) 16>;
+				};
+
+				test_n: gpio@2c0 {
+					reg = <0x0 0x2c0 0x0 0x20>, <0x0 0x3c 0x0 0x4>;
+					reg-names = "gpio", "mux";
+					gpio-controller;
+					#gpio-cells = <2>;
+					gpio-ranges =
+						<&periphs_pinctrl 0 (AMLOGIC_GPIO_TEST_N<<8) 1>;
+				};
+
+				func-emmc {
+					emmc_pins: group-emmc-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_B, 0, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_B, 1, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_B, 2, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_B, 3, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_B, 4, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_B, 5, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_B, 6, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_B, 7, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_B, 10, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_B, 8, 1)>;
 						bias-pull-up;
 						drive-strength-microamp = <4000>;
 					};
 
-					mux-1 {
-						groups = "emmc_clk";
-						function = "emmc";
-						bias-pull-up;
+					emmc_ds_pins: group-emmc-ds-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_B, 13, 1)>;
+						bias-pull-down;
 						drive-strength-microamp = <4000>;
 					};
-				};
 
-				emmc_ds_pins: emmc-ds-pins {
-					mux {
-						groups = "emmc_nand_dqs";
-						function = "emmc";
+					emmc_clk_gate_pins: group-emmc-clk-gate-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_B, 8, 0)>;
 						bias-pull-down;
 						drive-strength-microamp = <4000>;
 					};
 				};
 
-				emmc_clk_gate_pins: emmc-clk-gate-pins {
-					mux {
-						groups = "GPIOB_8";
-						function = "gpio_periphs";
-						bias-pull-down;
-						drive-strength-microamp = <4000>;
-					};
-				};
-
-				sdcard_pins: sdcard-pins {
-					mux {
-						groups = "sdcard_d0_c",
-							 "sdcard_d1_c",
-							 "sdcard_d2_c",
-							 "sdcard_d3_c",
-							 "sdcard_clk_c",
-							 "sdcard_cmd_c";
-						function = "sdcard";
+				func-sdcard {
+					sdcard_pins: group-sdcard-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_C, 0, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_C, 1, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_C, 2, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_C, 3, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_C, 4, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_C, 5, 1)>;
 						bias-pull-up;
 						drive-strength-microamp = <4000>;
 					};
-				};
 
-				sdcard_clk_gate_pins: sdcard-clk-gate-pins {
-					mux {
-						groups = "GPIOC_4";
-						function = "gpio_periphs";
+					sdcard_clk_gate_pins: group-sdcard-clk-gate-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_C, 4, 0)>;
 						bias-pull-down;
 						drive-strength-microamp = <4000>;
 					};
 				};
 
-				sdio_pins: sdio-pins {
-					mux {
-						groups = "sdio_d0_x",
-							 "sdio_d1_x",
-							 "sdio_d2_x",
-							 "sdio_d3_x",
-							 "sdio_clk_x",
-							 "sdio_cmd_x";
-						function = "sdio";
+				func-sdio {
+					sdio_pins: group-sdio-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_X, 0, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_X, 1, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_X, 2, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_X, 3, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_X, 4, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_X, 5, 1)>;
 						bias-pull-up;
 						drive-strength-microamp = <4000>;
 					};
-				};
 
-				sdio_clk_gate_pins: sdio-clk-gate-pins {
-					mux {
-						groups = "GPIOX_4";
-						function = "gpio_periphs";
+					sdio_clk_gate_pins: group-sdio-clk-gate-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_X, 4, 0)>;
 						bias-pull-down;
 						drive-strength-microamp = <4000>;
 					};
 				};
 
-				hdmitx_ddc_pins: hdmitx-ddc-pins {
-					mux {
-						groups = "hdmitx_sda",
-							 "hdmitx_sck";
-						function = "hdmitx";
+				func-hdmitx {
+					hdmitx_ddc_pins: group-hdmitx-ddc-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_H, 0, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_H, 1, 1)>;
 						bias-disable;
 						drive-strength-microamp = <4000>;
 					};
-				};
 
-				hdmitx_hpd_pins: hdmitx-hpd-pins {
-					mux {
-						groups = "hdmitx_hpd_in";
-						function = "hdmitx";
+					hdmitx_hpd_pins: group-hdmitx-hpd-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_H, 2, 1)>;
 						bias-disable;
 					};
 				};
 
-				pwm_e_pins: pwm-e-pins {
-					mux {
-						groups = "pwm_e";
-						function = "pwm_e";
+				func-pwm-e {
+					pwm_e_pins: group-pwm-e-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_X, 16, 1)>;
 					};
 				};
 
-				uart_e_pins: uart-e-pins {
-					mux {
-						groups = "uart_e_tx",
-							 "uart_e_rx";
-						function = "uart_e";
+				func-uart-e {
+					uart_e_pins: group-uart-e-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_X, 12, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_X, 13, 1)>;
 					};
-				};
 
-				uart_e_cts_rts_pins: uart-e-cts-rts-pins {
-					mux {
-						groups = "uart_e_cts",
-							 "uart_e_rts";
-						function = "uart_e";
+					uart_e_cts_rts_pins: group-uart-e-cts-rts-pins {
+						pinmux = <AML_PINMUX(AMLOGIC_GPIO_X, 14, 1)>,
+							 <AML_PINMUX(AMLOGIC_GPIO_X, 15, 1)>;
 					};
 				};
 			};
