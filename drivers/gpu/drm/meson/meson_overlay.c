@@ -6,6 +6,7 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/sizes.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
@@ -166,12 +167,54 @@ struct meson_overlay {
 
 #define FRAC_16_16(mult, div)    (((mult) << 16) / (div))
 
+/* Limits of a canvas: 8-byte units, 12-bit width, 13-bit height */
+#define CANVAS_ALIGN		8
+#define CANVAS_MAX_STRIDE	(4095 * CANVAS_ALIGN)
+#define CANVAS_MAX_HEIGHT	8191
+
+/*
+ * A linear buffer is read through canvases, which round the start address
+ * and the line stride up to 8 bytes and only address the low 4 GiB:
+ * reject the buffers a canvas cannot describe instead of showing a
+ * shifted or sheared picture.
+ */
+static int meson_overlay_check_fb(struct drm_framebuffer *fb)
+{
+	unsigned int i;
+
+	if (!fb || fb->modifier != DRM_FORMAT_MOD_LINEAR)
+		return 0;
+
+	for (i = 0; i < fb->format->num_planes; i++) {
+		struct drm_gem_dma_object *gem = drm_fb_dma_get_gem_obj(fb, i);
+		unsigned int height = drm_format_info_plane_height(fb->format,
+								   fb->height,
+								   i);
+		u64 start = (u64)gem->dma_addr + fb->offsets[i];
+		u64 end = start + (u64)fb->pitches[i] * height;
+
+		if (!IS_ALIGNED(start, CANVAS_ALIGN) ||
+		    !IS_ALIGNED(fb->pitches[i], CANVAS_ALIGN) ||
+		    fb->pitches[i] > CANVAS_MAX_STRIDE ||
+		    height > CANVAS_MAX_HEIGHT || end > SZ_4G) {
+			drm_dbg_kms(fb->dev,
+				    "plane %u: address %pad + %u pitch %u height %u not usable by a canvas\n",
+				    i, &gem->dma_addr, fb->offsets[i],
+				    fb->pitches[i], height);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
 static int meson_overlay_atomic_check(struct drm_plane *plane,
 				      struct drm_atomic_commit *state)
 {
 	struct drm_plane_state *new_plane_state = drm_atomic_get_new_plane_state(state,
 										 plane);
 	struct drm_crtc_state *crtc_state;
+	int ret;
 
 	if (!new_plane_state->crtc)
 		return 0;
@@ -181,11 +224,14 @@ static int meson_overlay_atomic_check(struct drm_plane *plane,
 	if (IS_ERR(crtc_state))
 		return PTR_ERR(crtc_state);
 
-	return drm_atomic_helper_check_plane_state(new_plane_state,
-						   crtc_state,
-						   FRAC_16_16(1, 5),
-						   FRAC_16_16(5, 1),
-						   true, true);
+	ret = drm_atomic_helper_check_plane_state(new_plane_state, crtc_state,
+						  FRAC_16_16(1, 5),
+						  FRAC_16_16(5, 1),
+						  true, true);
+	if (ret)
+		return ret;
+
+	return meson_overlay_check_fb(new_plane_state->fb);
 }
 
 /* Takes a fixed 16.16 number and converts it to integer. */
