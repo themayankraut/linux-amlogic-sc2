@@ -786,6 +786,27 @@
 					 <&clkc_periphs CLKID_HEVCF_SEL>,
 					 <&clkc_periphs CLKID_HEVCB_SEL>;
 				clock-names = "dos", "vdec", "hevcf", "hevcb";
+				assigned-clocks = <&clkc_periphs CLKID_VDEC_P0_SEL>,
+						  <&clkc_periphs CLKID_VDEC_P0_DIV>,
+						  <&clkc_periphs CLKID_VDEC_SEL>,
+						  <&clkc_periphs CLKID_HEVCF_P0_SEL>,
+						  <&clkc_periphs CLKID_HEVCF_P0_DIV>,
+						  <&clkc_periphs CLKID_HEVCF_SEL>,
+						  <&clkc_periphs CLKID_HEVCB_P0_SEL>,
+						  <&clkc_periphs CLKID_HEVCB_P0_DIV>,
+						  <&clkc_periphs CLKID_HEVCB_SEL>;
+				assigned-clock-parents = <&clkc_pll CLKID_FCLK_DIV2P5>,
+							 <0>,
+							 <&clkc_periphs CLKID_VDEC_P0>,
+							 <&clkc_pll CLKID_FCLK_DIV2P5>,
+							 <0>,
+							 <&clkc_periphs CLKID_HEVCF_P0>,
+							 <&clkc_pll CLKID_FCLK_DIV2P5>,
+							 <0>,
+							 <&clkc_periphs CLKID_HEVCB_P0>;
+				assigned-clock-rates = <0>, <800000000>, <0>,
+						       <0>, <800000000>, <0>,
+						       <0>, <800000000>, <0>;
 				power-domains = <&pwrc PWRC_SC2_DOS_VDEC_ID>,
 						<&pwrc PWRC_SC2_DOS_HEVC_ID>;
 				power-domain-names = "vdec", "hvdec";
