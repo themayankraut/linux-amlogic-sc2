@@ -1653,6 +1653,7 @@ static void vp9_copy_out(struct aml_vp9_ctx *vp9, struct vb2_v4l2_buffer *dst)
 	if (!c)
 		return;
 
+	aml_vdec_dst_cpu_begin(vb);
 	for (row = 0; row < h; row++)
 		memcpy(y + (size_t)row * dst_stride, src + (size_t)row * sw, w);
 	for (row = 0; row < h / 2; row++)

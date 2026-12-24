@@ -238,3 +238,4 @@ module_platform_driver(aml_vcodec_dec_driver);
 
 MODULE_DESCRIPTION("Amlogic V4L2 decoder driver");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS("DMA_BUF");

@@ -7,6 +7,7 @@
 #define _AML_VDEC_HW_H_
 
 #include <linux/module.h>
+#include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <media/videobuf2-dma-contig.h>
 #include <linux/clk.h>
@@ -203,15 +204,42 @@ void aml_stop_vdec_hw(struct aml_vdec_hw *hw);
 void aml_vdec_reset_core(struct aml_vdec_hw *hw);
 
 /*
- * The CPU wrote a decoded picture into a capture buffer.  A buffer the client
- * asked to be cacheable (V4L2_MEMORY_FLAG_NON_COHERENT) still has it in dirty
- * cache lines, which vb2 would invalidate on dequeue: write them back first.
+ * The CPU is about to write a decoded picture into a capture buffer.  One
+ * imported as a DMABUF belongs to its exporter, a DMA heap or a display,
+ * whose memory may be cacheable: hand it to the CPU through the exporter.
+ * vb2 itself leaves the cache maintenance of imported buffers to it.
+ */
+static inline void aml_vdec_dst_cpu_begin(struct vb2_buffer *vb)
+{
+	unsigned int i;
+
+	if (vb->vb2_queue->memory != VB2_MEMORY_DMABUF)
+		return;
+	for (i = 0; i < vb->num_planes; i++)
+		if (vb->planes[i].dbuf)
+			dma_buf_begin_cpu_access(vb->planes[i].dbuf,
+						 DMA_TO_DEVICE);
+}
+
+/*
+ * The CPU wrote a decoded picture into a capture buffer.  A cacheable MMAP
+ * buffer still has it in dirty cache lines, which vb2 would invalidate on
+ * dequeue: write them back first.  An imported DMABUF goes back to its
+ * exporter, which writes them back for the devices that read it next - a
+ * display scanning it out, say.
  */
 static inline void aml_vdec_dst_cpu_written(struct device *dev,
 					    struct vb2_buffer *vb)
 {
 	unsigned int i;
 
+	if (vb->vb2_queue->memory == VB2_MEMORY_DMABUF) {
+		for (i = 0; i < vb->num_planes; i++)
+			if (vb->planes[i].dbuf)
+				dma_buf_end_cpu_access(vb->planes[i].dbuf,
+						       DMA_TO_DEVICE);
+		return;
+	}
 	if (!vb->vb2_queue->non_coherent_mem)
 		return;
 	for (i = 0; i < vb->num_planes; i++)

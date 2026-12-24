@@ -2751,6 +2751,7 @@ static void av1_copy_out(struct aml_av1_ctx *av1, struct vb2_v4l2_buffer *dst)
 	if (!y || !c)
 		return;
 
+	aml_vdec_dst_cpu_begin(vb);
 	for (row = 0; row < h; row++)
 		memcpy(y + row * dst_stride, src + row * sw, w);
 	for (row = 0; row < h / 2; row++)

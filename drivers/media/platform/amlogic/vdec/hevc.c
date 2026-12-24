@@ -1583,6 +1583,7 @@ static void h265_copy_out(struct aml_hevc_ctx *h)
 		c = vb->num_planes >= 2 ? vb2_plane_vaddr(vb, 1) : y + (size_t)stride * dst_h;
 		if (!c)
 			return;
+		aml_vdec_dst_cpu_begin(vb);
 		for (row = 0; row < ht; row++)
 			memcpy(y + (size_t)row * stride, src + (size_t)row * sw, w);
 		for (row = 0; row < ht / 2; row++)
