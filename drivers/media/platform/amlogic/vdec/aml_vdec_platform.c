@@ -22,8 +22,8 @@ static struct aml_video_fmt aml_s4_video_formats[] = {
 		.is_10_bit_support = 0,
 		.codec_type = CODEC_TYPE_H264,
 		.num_planes = 1,
-		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_1080P_MAX_W, 2,
-			AML_VDEC_MIN_H, AML_VDEC_1080P_MAX_H, 2},
+		.stepwise = {AML_VDEC_MIN_W, AML_VDEC_4K_MAX_W, 2,
+			AML_VDEC_MIN_H, AML_VDEC_4K_MAX_H, 2},
 	},
 	{
 		.name = "AV1",
