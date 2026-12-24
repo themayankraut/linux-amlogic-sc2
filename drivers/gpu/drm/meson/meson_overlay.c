@@ -232,6 +232,10 @@ static int meson_overlay_atomic_check(struct drm_plane *plane,
 	if (ret)
 		return ret;
 
+	/* The line formatter takes the source width in a 12-bit field */
+	if ((new_plane_state->src_w >> 16) > 4095)
+		return -EINVAL;
+
 	return meson_overlay_check_fb(new_plane_state->fb);
 }
 

@@ -59,7 +59,22 @@
  * - Powering Up HDMI controller and PHY
  */
 
+static enum drm_mode_status
+meson_mode_config_mode_valid(struct drm_device *dev,
+			     const struct drm_display_mode *mode)
+{
+	struct meson_drm *priv = dev->dev_private;
+
+	if (mode->hdisplay > priv->mode_max_width)
+		return MODE_VIRTUAL_X;
+	if (mode->vdisplay > priv->mode_max_height)
+		return MODE_VIRTUAL_Y;
+
+	return MODE_OK;
+}
+
 static const struct drm_mode_config_funcs meson_mode_config_funcs = {
+	.mode_valid          = meson_mode_config_mode_valid,
 	.atomic_check        = drm_atomic_helper_check,
 	.atomic_commit       = drm_atomic_helper_commit,
 	.fb_create           = drm_gem_fb_create,
@@ -354,6 +369,21 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 		ret = priv->afbcd.ops->init(priv);
 		if (ret)
 			goto free_canvas_vd1_2;
+	}
+
+	/*
+	 * Decoded video frames are taller than their picture: an H.264
+	 * decoder writes whole macroblock rows, so a 3840x2160 picture comes
+	 * in a 3840x2176 buffer whose chroma plane follows the 2176th line,
+	 * and the video plane scans out the 2160 visible lines from it. Let
+	 * framebuffers be as large as the frames of the video decoders,
+	 * 4096x2304, and keep the display modes to the limits above.
+	 */
+	priv->mode_max_width = drm->mode_config.max_width;
+	priv->mode_max_height = drm->mode_config.max_height;
+	if (meson_vpu_is_g12a_gen(priv)) {
+		drm->mode_config.max_width = max(drm->mode_config.max_width, 4096);
+		drm->mode_config.max_height = max(drm->mode_config.max_height, 2304);
 	}
 
 	/* Encoder Initialization */

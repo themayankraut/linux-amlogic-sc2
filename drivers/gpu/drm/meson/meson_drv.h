@@ -72,6 +72,10 @@ struct meson_drm {
 	struct drm_plane *overlay_plane;
 	void *encoders[MESON_ENC_LAST];
 
+	/* Largest display mode; framebuffers may be larger, for video frames */
+	int mode_max_width;
+	int mode_max_height;
+
 	const struct meson_drm_soc_limits *limits;
 
 	/* Set by the HDMI TX driver: sends the SPD InfoFrame, NULL stops it */
