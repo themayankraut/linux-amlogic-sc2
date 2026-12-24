@@ -20,6 +20,7 @@ enum {
 	SM_CPU_CLK,
 	SM_PLL_CLK,
 	SM_LOAD_VIDEO_FW,
+	SM_DVFS_TABLE_INDEX,
 };
 
 struct meson_sm_firmware;

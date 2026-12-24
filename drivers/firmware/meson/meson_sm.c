@@ -53,6 +53,7 @@ static const struct meson_sm_chip gxbb_chip = {
 		CMD(SM_CPU_CLK,		0x8200009B),
 		CMD(SM_PLL_CLK,		0x8200009A),
 		CMD(SM_LOAD_VIDEO_FW,		0xb200000f),
+		CMD(SM_DVFS_TABLE_INDEX,	0x82000088),
 		{ /* sentinel */ },
 	},
 };
