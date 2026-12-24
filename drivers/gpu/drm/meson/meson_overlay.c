@@ -273,7 +273,25 @@ static void meson_overlay_get_vertical_phase(unsigned int ratio_y, int *phase,
 	*repeat = skip_tab[repeat_skip];
 }
 
-static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
+/*
+ * Whether the read interface should skip every other line of the buffer.
+ * Like Amlogic's driver, skip the lines of a linear frame taller than 2048
+ * lines scaled down by more than 5% on a screen refreshed more than 30
+ * times per second: the VPP would read twice the lines of a 4K frame per
+ * output line, a bandwidth that a running video decoder does not leave.
+ */
+static bool meson_overlay_vskip(struct meson_drm *priv,
+				struct drm_crtc_state *crtc_state,
+				unsigned int h_in, int video_height,
+				bool interlace_mode)
+{
+	return !interlace_mode && !priv->viu.vd1_afbc && h_in > 2048 &&
+	       video_height < h_in - h_in / 20 &&
+	       drm_mode_vrefresh(&crtc_state->mode) > 30;
+}
+
+/* Returns whether the read interface skips every other line */
+static bool meson_overlay_setup_scaler_params(struct meson_drm *priv,
 					      struct drm_plane *plane,
 					      bool interlace_mode)
 {
@@ -287,17 +305,18 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
 	unsigned int hsc_startp, hsc_endp;
 	unsigned int crop_top, crop_left;
 	int vphase, vphase_repeat_skip;
-	unsigned int ratio_x, ratio_y;
+	unsigned int ratio_x, ratio_y, vsc_ratio_y;
 	int temp_height, temp_width;
 	unsigned int w_in, h_in;
 	int afbc_left, afbc_right;
 	int afbc_top_src, afbc_bottom_src;
 	int afbc_top, afbc_bottom;
 	int temp, start, end;
+	bool vskip;
 
 	if (!crtc_state) {
 		DRM_ERROR("Invalid crtc_state\n");
-		return;
+		return false;
 	}
 
 	crtc_height = crtc_state->mode.vdisplay;
@@ -326,9 +345,17 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
 	if (ratio_x * video_width < (w_in << 18))
 		ratio_x++;
 
-	DRM_DEBUG("ratio x 0x%x y 0x%x\n", ratio_x, ratio_y);
+	/*
+	 * The read window stays in buffer lines, the vertical scaler sees
+	 * half of them when every other line is skipped.
+	 */
+	vskip = meson_overlay_vskip(priv, crtc_state, h_in, video_height,
+				    interlace_mode);
+	vsc_ratio_y = vskip ? ratio_y / 2 : ratio_y;
 
-	meson_overlay_get_vertical_phase(ratio_y, &vphase, &vphase_repeat_skip,
+	DRM_DEBUG("ratio x 0x%x y 0x%x vskip %d\n", ratio_x, ratio_y, vskip);
+
+	meson_overlay_get_vertical_phase(vsc_ratio_y, &vphase, &vphase_repeat_skip,
 					 interlace_mode);
 
 	DRM_DEBUG("vphase 0x%x skip %d\n", vphase, vphase_repeat_skip);
@@ -432,7 +459,7 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
 
 	DRM_DEBUG("afbc left %d right %d\n", afbc_left, afbc_right);
 
-	priv->viu.vpp_vsc_start_phase_step = ratio_y << 6;
+	priv->viu.vpp_vsc_start_phase_step = vsc_ratio_y << 6;
 
 	priv->viu.vpp_vsc_ini_phase = vphase << 8;
 	priv->viu.vpp_vsc_phase_ctrl = (1 << 13) | (4 << 8) |
@@ -482,7 +509,7 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
 	priv->viu.vd1_if0_chroma_y0 = VD_Y_START(vd_start_lines >> 1) |
 				      VD_Y_END(vd_end_lines >> 1);
 
-	priv->viu.vpp_pic_in_height = h_in;
+	priv->viu.vpp_pic_in_height = vskip ? h_in / 2 : h_in;
 
 	priv->viu.vpp_postblend_vd1_h_start_end = VD_H_START(hsc_startp) |
 						  VD_H_END(hsc_endp);
@@ -513,7 +540,9 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
 				VD_REGION13_END(vsc_endp - vsc_startp) |
 				VD_REGION24_START(vsc_endp - vsc_startp);
 	priv->viu.vpp_vsc_region4_endp = vsc_endp - vsc_startp;
-	priv->viu.vpp_vsc_start_phase_step = ratio_y << 6;
+	priv->viu.vpp_vsc_start_phase_step = vsc_ratio_y << 6;
+
+	return vskip;
 }
 
 static enum meson_viu_vd1_csc
@@ -538,6 +567,7 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
 	struct drm_gem_dma_object *gem;
 	unsigned long flags;
 	bool interlace_mode;
+	bool vskip;
 
 	DRM_DEBUG_DRIVER("\n");
 
@@ -606,13 +636,14 @@ static void meson_overlay_atomic_update(struct drm_plane *plane,
 	}
 
 	/* Setup scaler params */
-	meson_overlay_setup_scaler_params(priv, plane, interlace_mode);
+	vskip = meson_overlay_setup_scaler_params(priv, plane, interlace_mode);
 
 	priv->viu.vd1_csc = meson_overlay_csc(new_state);
 
 	priv->viu.vd1_if0_repeat_loop = 0;
-	priv->viu.vd1_if0_luma0_rpt_pat = interlace_mode ? 8 : 0;
-	priv->viu.vd1_if0_chroma0_rpt_pat = interlace_mode ? 8 : 0;
+	/* Read one line, skip one */
+	priv->viu.vd1_if0_luma0_rpt_pat = interlace_mode || vskip ? 8 : 0;
+	priv->viu.vd1_if0_chroma0_rpt_pat = interlace_mode || vskip ? 8 : 0;
 	priv->viu.vd1_range_map_y = 0;
 	priv->viu.vd1_range_map_cb = 0;
 	priv->viu.vd1_range_map_cr = 0;
