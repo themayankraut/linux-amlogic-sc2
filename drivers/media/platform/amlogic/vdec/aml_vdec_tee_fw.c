@@ -54,23 +54,6 @@
 	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_32, \
 			ARM_SMCCC_OWNER_TRUSTED_OS, TEE_SMC_FUNCID_LOAD_VIDEO_FW)
 
-/*
- * Amlogic's secure OS refuses to load any TA from the REE filesystem until the
- * normal world says it has finished booting - it answers every open with
- * TEE_ERROR_ITEM_NOT_FOUND and prints
- *
- *   ta_open:202 ree system is not ready, ta can not be loaded.
- *
- * on the secure console.  The vendor kernel signals this from
- * drivers/amlogic/tee/tee.c through the write-only sysfs attribute
- * /sys/class/tee/sys_boot_complete; the SMC behind it is all it does.
- */
-#define TEE_SMC_FUNCID_SYS_BOOT_COMPLETE	0xE060
-#define TEE_SMC_SYS_BOOT_COMPLETE \
-	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_32, \
-			ARM_SMCCC_OWNER_TRUSTED_OS, \
-			TEE_SMC_FUNCID_SYS_BOOT_COMPLETE)
-
 #define PTA_LOAD_FW UUID_INIT(0x526fc4fc, 0x7ee6, 0x4a12, \
 			0x96, 0xe3, 0x83, 0xda, 0x95, 0x65, 0xbc, 0xe8)
 
@@ -304,25 +287,9 @@ free_firmware:
 	return ret;
 }
 
-/*
- * Open the gate described at TEE_SMC_SYS_BOOT_COMPLETE.  Harmless to repeat -
- * secure world latches the flag on the first call.
- */
-static void tee_sys_boot_complete(struct aml_vdec_hw *hw)
-{
-	struct arm_smccc_res res;
-
-	arm_smccc_smc(TEE_SMC_SYS_BOOT_COMPLETE, 0, 0, 0, 0, 0, 0, 0, &res);
-	if (res.a0)
-		dev_info(hw->dev, "TEE sys_boot_complete returned 0x%lx\n",
-			 res.a0);
-}
-
 int aml_tee_fw_preload(struct aml_vdec_hw *hw)
 {
 	int ret;
-
-	tee_sys_boot_complete(hw);
 
 	ret = pass_firmware_to_tee(hw);
 	if (ret)
