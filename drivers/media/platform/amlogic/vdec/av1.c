@@ -2697,6 +2697,8 @@ struct aml_av1_ctx {
 	bool ucode_loaded;
 	bool started;
 	bool have_picture;
+	/* the picture slots did not fit: fail the stream until it restarts */
+	bool oom;
 	u32 rounds;
 };
 
@@ -2846,8 +2848,14 @@ static irqreturn_t av1_irq_thread(int irq, void *priv)
 			if (dst)
 				av1_copy_out(av1, dst);
 		} else {
-			dev_err(hw->dev, "av1: picture config failed (%d)\n",
-				cfg);
+			if (cfg == -ENOMEM) {
+				dev_err(hw->dev,
+					"av1: no memory for the picture slots, stopping the stream\n");
+				av1->oom = true;
+			} else {
+				dev_err(hw->dev,
+					"av1: picture config failed (%d)\n", cfg);
+			}
 			/*
 			 * A failed slot allocation has freed the picture
 			 * slots. Halt the microcode and bring the core up from
@@ -3007,6 +3015,8 @@ int aml_av1_dec_run(void *priv)
 	src = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
 	if (!src)
 		return -EINVAL;
+	if (av1->oom)
+		return -ENOMEM;
 	vb = &src->vb2_buf;
 
 	ret = hvdec_enable(hw);

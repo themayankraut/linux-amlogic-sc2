@@ -1514,6 +1514,8 @@ struct aml_vp9_ctx {
 	bool ucode_loaded;
 	bool started;
 	bool have_picture;
+	/* the picture slots did not fit: fail the stream until it restarts */
+	bool oom;
 	u32 rounds;
 
 	struct v4l2_vp9_frame_context fctx[4];
@@ -1729,8 +1731,14 @@ static irqreturn_t vp9_irq_thread(int irq, void *priv)
 				vp9_copy_out(vp9, dst);
 			next = VP9_10B_DISCARD_NAL;
 		} else if (cfg) {
-			dev_err(hw->dev, "vp9: picture config failed (%d)\n",
-				cfg);
+			if (cfg == -ENOMEM) {
+				dev_err(hw->dev,
+					"vp9: no memory for the picture slots, stopping the stream\n");
+				vp9->oom = true;
+			} else {
+				dev_err(hw->dev,
+					"vp9: picture config failed (%d)\n", cfg);
+			}
 			/* As in av1.c: never leave the core pointed at freed slots */
 			regmap_write(hw->map[DOS_BUS], HEVC_MPSR, 0);
 			regmap_write(hw->map[DOS_BUS], HEVC_CPSR, 0);
@@ -1860,6 +1868,8 @@ int aml_vp9_dec_run(void *priv)
 	src = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
 	if (!src)
 		return -EINVAL;
+	if (vp9->oom)
+		return -ENOMEM;
 	vb = &src->vb2_buf;
 
 	dec = vp9_get_ctrl(ctx, V4L2_CID_STATELESS_VP9_FRAME);

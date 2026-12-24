@@ -195,6 +195,8 @@ struct aml_hevc_ctx {
 	bool ucode_loaded;
 	bool started;
 	bool mmu_logged;
+	/* the picture buffers did not fit: fail the stream until it restarts */
+	bool oom;
 	bool dw_copy_logged;
 	int rounds;
 	bool have_picture;
@@ -1702,8 +1704,15 @@ static irqreturn_t h265_irq_thread(int irq, void *priv)
 		h->rps_set_id = (info >> 8) & 0xff;
 		h265_read_rpm(h);
 		ret = h265_slice_header(h);
-		if (ret < 0) {
+		if (ret == -ENOMEM) {
+			dev_err(hw->dev,
+				"hevc: no memory for %d %ux%u pictures, stopping the stream\n",
+				h->nslots, h->pic_w, h->pic_h);
+			h->oom = true;
+		} else if (ret < 0) {
 			dev_err(hw->dev, "hevc: slice setup failed (%d)\n", ret);
+		}
+		if (ret < 0) {
 			h265_finish(h, VB2_BUF_STATE_ERROR);
 			return IRQ_HANDLED;
 		}
@@ -1881,6 +1890,8 @@ int aml_hevc_dec_run(void *priv)
 
 	if (!src)
 		return -EINVAL;
+	if (h->oom)
+		return -ENOMEM;
 	vb = &src->vb2_buf;
 
 	ret = hvdec_enable(hw);
