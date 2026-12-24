@@ -14,6 +14,7 @@ properties:
   compatible:
     enum:
       - amlogic,axg-ge2d
+      - amlogic,sc2-ge2d
 
   interrupts:
     minItems: 1
@@ -26,6 +27,14 @@ properties:
 
   clocks:
     minItems: 1
+    maxItems: 2
+
+  power-domains:
+    maxItems: 1
+
+  amlogic,canvas:
+    description: should point to a canvas provider node
+    $ref: /schemas/types.yaml#/definitions/phandle
 
 required:
   - compatible
@@ -33,6 +42,28 @@ required:
   - interrupts
   - clocks
   - resets
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: amlogic,sc2-ge2d
+    then:
+      properties:
+        clocks:
+          items:
+            - description: GE2D core clock
+            - description: GE2D bus gate
+      required:
+        - power-domains
+        - amlogic,canvas
+    else:
+      properties:
+        clocks:
+          maxItems: 1
+        power-domains: false
+        amlogic,canvas: false
 
 additionalProperties: false
 
