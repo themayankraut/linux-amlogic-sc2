@@ -273,14 +273,6 @@ static void dos_local_config(struct aml_vdec_hw *hw, bool is_on, int id)
 	dev_dbg(hw->dev, "%s end, id %d, is_on %d\n", __func__, id, is_on);
 }
 
-/*
- * The core clock rates come from assigned-clock-rates in the device tree.
- * hevcf_rate overrides the HEVC core's for testing.
- */
-static ulong hevcf_rate;
-module_param(hevcf_rate, ulong, 0444);
-MODULE_PARM_DESC(hevcf_rate, "Override the HEVC core clock in Hz (0 = device tree)");
-
 static void pm_vdec_power_domain_power_on(struct aml_vdec_hw *hw, int id)
 {
 	const struct power_manager_s *pm = hw->pm;
@@ -295,17 +287,10 @@ static void pm_vdec_power_domain_power_on(struct aml_vdec_hw *hw, int id)
 	if (gate_node) {
 		clk_prepare_enable(gate_node->clk);
 		if (id == HVDEC) {
-			if (hevcf_rate)
-				clk_set_rate(hw->hevcb, hevcf_rate);
 			clk_prepare_enable(hw->hevcb);
 			if (hw->hevcb)
 				dev_dbg(hw->dev, "hevcb %lu Hz\n",
 					clk_get_rate(hw->hevcb));
-		}
-		if (id == HVDEC && hevcf_rate) {
-			clk_set_rate(gate_node->clk, hevcf_rate);
-			dev_info(hw->dev, "hevcf %lu Hz\n",
-				 clk_get_rate(gate_node->clk));
 		}
 		dev_dbg(hw->dev, "the %-15s clock on\n", gate_node->id);
 	} else {
