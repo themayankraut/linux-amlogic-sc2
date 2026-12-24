@@ -62,8 +62,9 @@
 	};
 
 	/*
-	 * Phase A: the system PLL keeps its bootloader rate; the lower
-	 * frequencies come from the fixed PLL dividers.
+	 * Up to 1 GHz the CPU runs from the fixed PLL dividers, above from the
+	 * system PLL, which the secure firmware programs. The voltages are those
+	 * of Amlogic's most conservative table, safe for every speed bin.
 	 */
 	cpu_opp_table: opp-table {
 		compatible = "operating-points-v2";
@@ -92,6 +93,16 @@
 		opp-1000000000 {
 			opp-hz = /bits/ 64 <1000000000>;
 			opp-microvolt = <779000>;
+		};
+
+		opp-1200000000 {
+			opp-hz = /bits/ 64 <1200000000>;
+			opp-microvolt = <809000>;
+		};
+
+		opp-1404000000 {
+			opp-hz = /bits/ 64 <1404000000>;
+			opp-microvolt = <839000>;
 		};
 
 		opp-1500000000 {
