@@ -1022,7 +1022,7 @@ static const struct gpio_chip aml_gpio_template = {
 	.direction_input	= aml_gpio_direction_input,
 	.direction_output	= aml_gpio_direction_output,
 	.get_direction		= aml_gpio_get_direction,
-	.can_sleep		= true,
+	.can_sleep		= false,
 };
 
 static void init_bank_register_bit(struct aml_pinctrl *info,
