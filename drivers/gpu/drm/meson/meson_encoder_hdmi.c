@@ -52,8 +52,6 @@ struct meson_encoder_hdmi {
 				      struct drm_atomic_commit *state);
 	struct delayed_work edid_retry_work;
 	unsigned int edid_retries;
-	u32 dith_cntl;
-	bool dith_cntl_changed;
 };
 
 /* Video clocks for a mode: see meson_vclk_setup() */
@@ -382,6 +380,13 @@ static enum drm_mode_status meson_encoder_hdmi_mode_valid(struct drm_bridge *bri
 	return meson_encoder_hdmi_check_freqs(priv, mode, vic, true, 8);
 }
 
+/* GXM and later have the HDMI dither block (VPU_HDMI_DITH_CNTL) */
+static bool meson_encoder_hdmi_has_dith(struct meson_drm *priv)
+{
+	return meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
+	       meson_vpu_is_g12a_gen(priv);
+}
+
 static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
 					     struct drm_atomic_commit *state)
 {
@@ -447,31 +452,39 @@ static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
 		/* Setup YUV444 to HDMI-TX, no 10bit diphering */
 		fmt_ctrl = 0;
 
-	/* No 12 to 10-bit rounding (bit 10) nor dithering (bit 4) either */
-	writel_relaxed(fmt_ctrl, priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
-
-	if (meson_encoder_hdmi_bus_fmt_bpc(encoder_hdmi->output_bus_fmt) == 10) {
+	if (meson_encoder_hdmi_has_dith(priv)) {
 		u32 hdmi_setting = readl_relaxed(priv->io_base +
 						 _REG(VPU_HDMI_SETTING));
 		u32 sync_inv = hdmi_setting &
 			       (VPU_HDMI_INV_HSYNC | VPU_HDMI_INV_VSYNC);
 
 		/*
-		 * Like Amlogic for 10-bit: no 10 to 8-bit dithering, and the
-		 * sync polarity is set in the dither block instead of
-		 * VPU_HDMI_SETTING.
+		 * Program the dither block fully, whatever the bootloader left
+		 * there, like Amlogic does on GXM and later. 8-bit: 12 to 10-bit
+		 * rounding and 10 to 8-bit dithering on, the sync polarity in
+		 * VPU_HDMI_SETTING only. 10-bit: no rounding nor dithering, and
+		 * the sync polarity in the dither block only, never in both
+		 * places (that inverts it twice).
 		 */
-		writel_relaxed(hdmi_setting & ~sync_inv,
-			       priv->io_base + _REG(VPU_HDMI_SETTING));
-		writel_bits_relaxed(VPU_HDMI_DITH_SYNC_INV | VPU_HDMI_DITH_10_TO_8,
-				    sync_inv,
-				    priv->io_base + _REG(VPU_HDMI_DITH_CNTL));
-		encoder_hdmi->dith_cntl_changed = true;
-	} else if (encoder_hdmi->dith_cntl_changed) {
-		/* Back to 8-bit: restore the dither setup found at boot */
-		writel_relaxed(encoder_hdmi->dith_cntl,
-			       priv->io_base + _REG(VPU_HDMI_DITH_CNTL));
-		encoder_hdmi->dith_cntl_changed = false;
+		if (meson_encoder_hdmi_bus_fmt_bpc(encoder_hdmi->output_bus_fmt) == 10) {
+			writel_relaxed(fmt_ctrl,
+				       priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
+			writel_relaxed(hdmi_setting & ~sync_inv,
+				       priv->io_base + _REG(VPU_HDMI_SETTING));
+			writel_bits_relaxed(VPU_HDMI_DITH_SYNC_INV |
+					    VPU_HDMI_DITH_10_TO_8, sync_inv,
+					    priv->io_base + _REG(VPU_HDMI_DITH_CNTL));
+		} else {
+			writel_relaxed(fmt_ctrl | VPU_HDMI_FMT_ROUND_12_TO_10,
+				       priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
+			writel_bits_relaxed(VPU_HDMI_DITH_SYNC_INV |
+					    VPU_HDMI_DITH_10_TO_8,
+					    VPU_HDMI_DITH_10_TO_8,
+					    priv->io_base + _REG(VPU_HDMI_DITH_CNTL));
+		}
+	} else {
+		/* No 12 to 10-bit rounding (bit 10) nor dithering (bit 4) */
+		writel_relaxed(fmt_ctrl, priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
 	}
 
 	dev_dbg(priv->dev, "%s\n", priv->venc.hdmi_use_enci ? "VENCI" : "VENCP");
@@ -756,8 +769,6 @@ int meson_encoder_hdmi_probe(struct meson_drm *priv)
 		drm_connector_attach_max_bpc_property(meson_encoder_hdmi->connector,
 						      8, 10);
 		meson_encoder_hdmi->connector->state->max_requested_bpc = 8;
-		meson_encoder_hdmi->dith_cntl =
-			readl_relaxed(priv->io_base + _REG(VPU_HDMI_DITH_CNTL));
 	} else {
 		drm_connector_attach_max_bpc_property(meson_encoder_hdmi->connector,
 						      8, 8);
