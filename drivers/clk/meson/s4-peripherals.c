@@ -1741,6 +1741,125 @@ static struct clk_regmap s4_hevcf_sel = {
 	},
 };
 
+/* HEVC back end, the second half of the HEVC core */
+static struct clk_regmap s4_hevcb_p0_sel = {
+	.data = &(struct clk_regmap_mux_data){
+		.offset = CLKCTRL_VDEC2_CLK_CTRL,
+		.mask = 0x7,
+		.shift = 25,
+		.flags = CLK_MUX_ROUND_CLOSEST,
+	},
+	.hw.init = &(struct clk_init_data) {
+		.name = "hevcb_p0_sel",
+		.ops = &clk_regmap_mux_ops,
+		.parent_data = s4_dec_parents,
+		.num_parents = ARRAY_SIZE(s4_dec_parents),
+		.flags = 0,
+	},
+};
+
+static struct clk_regmap s4_hevcb_p0_div = {
+	.data = &(struct clk_regmap_div_data){
+		.offset = CLKCTRL_VDEC2_CLK_CTRL,
+		.shift = 16,
+		.width = 7,
+		.flags = CLK_DIVIDER_ROUND_CLOSEST,
+	},
+	.hw.init = &(struct clk_init_data) {
+		.name = "hevcb_p0_div",
+		.ops = &clk_regmap_divider_ops,
+		.parent_hws = (const struct clk_hw *[]) {
+			&s4_hevcb_p0_sel.hw
+		},
+		.num_parents = 1,
+		.flags = CLK_SET_RATE_PARENT,
+	},
+};
+
+static struct clk_regmap s4_hevcb_p0 = {
+	.data = &(struct clk_regmap_gate_data){
+		.offset = CLKCTRL_VDEC2_CLK_CTRL,
+		.bit_idx = 24,
+	},
+	.hw.init = &(struct clk_init_data){
+		.name = "hevcb_p0",
+		.ops = &clk_regmap_gate_ops,
+		.parent_hws = (const struct clk_hw *[]) {
+			&s4_hevcb_p0_div.hw
+		},
+		.num_parents = 1,
+		.flags = CLK_SET_RATE_PARENT,
+	},
+};
+
+static struct clk_regmap s4_hevcb_p1_sel = {
+	.data = &(struct clk_regmap_mux_data){
+		.offset = CLKCTRL_VDEC4_CLK_CTRL,
+		.mask = 0x7,
+		.shift = 25,
+		.flags = CLK_MUX_ROUND_CLOSEST,
+	},
+	.hw.init = &(struct clk_init_data) {
+		.name = "hevcb_p1_sel",
+		.ops = &clk_regmap_mux_ops,
+		.parent_data = s4_dec_parents,
+		.num_parents = ARRAY_SIZE(s4_dec_parents),
+		.flags = 0,
+	},
+};
+
+static struct clk_regmap s4_hevcb_p1_div = {
+	.data = &(struct clk_regmap_div_data){
+		.offset = CLKCTRL_VDEC4_CLK_CTRL,
+		.shift = 16,
+		.width = 7,
+		.flags = CLK_DIVIDER_ROUND_CLOSEST,
+	},
+	.hw.init = &(struct clk_init_data) {
+		.name = "hevcb_p1_div",
+		.ops = &clk_regmap_divider_ops,
+		.parent_hws = (const struct clk_hw *[]) {
+			&s4_hevcb_p1_sel.hw
+		},
+		.num_parents = 1,
+		.flags = CLK_SET_RATE_PARENT,
+	},
+};
+
+static struct clk_regmap s4_hevcb_p1 = {
+	.data = &(struct clk_regmap_gate_data){
+		.offset = CLKCTRL_VDEC4_CLK_CTRL,
+		.bit_idx = 24,
+	},
+	.hw.init = &(struct clk_init_data){
+		.name = "hevcb_p1",
+		.ops = &clk_regmap_gate_ops,
+		.parent_hws = (const struct clk_hw *[]) {
+			&s4_hevcb_p1_div.hw
+		},
+		.num_parents = 1,
+		.flags = CLK_SET_RATE_PARENT,
+	},
+};
+
+static struct clk_regmap s4_hevcb_sel = {
+	.data = &(struct clk_regmap_mux_data){
+		.offset = CLKCTRL_VDEC4_CLK_CTRL,
+		.mask = 0x1,
+		.shift = 31,
+	},
+	.hw.init = &(struct clk_init_data) {
+		.name = "hevcb_sel",
+		.ops = &clk_regmap_mux_ops,
+		.parent_hws = (const struct clk_hw *[]) {
+			&s4_hevcb_p0.hw,
+			&s4_hevcb_p1.hw,
+		},
+		.num_parents = 2,
+		.flags = CLK_SET_RATE_PARENT,
+	},
+};
+
 /* VPU Clock */
 static const struct clk_parent_data s4_vpu_parents[] = {
 	{ .fw_name = "fclk_div3", },
@@ -3097,6 +3216,13 @@ static struct clk_hw *s4_peripherals_hw_clks[] = {
 	[CLKID_HEVCF_P1_DIV]		= &s4_hevcf_p1_div.hw,
 	[CLKID_HEVCF_P1]		= &s4_hevcf_p1.hw,
 	[CLKID_HEVCF_SEL]		= &s4_hevcf_sel.hw,
+	[CLKID_HEVCB_P0_SEL]		= &s4_hevcb_p0_sel.hw,
+	[CLKID_HEVCB_P0_DIV]		= &s4_hevcb_p0_div.hw,
+	[CLKID_HEVCB_P0]		= &s4_hevcb_p0.hw,
+	[CLKID_HEVCB_P1_SEL]		= &s4_hevcb_p1_sel.hw,
+	[CLKID_HEVCB_P1_DIV]		= &s4_hevcb_p1_div.hw,
+	[CLKID_HEVCB_P1]		= &s4_hevcb_p1.hw,
+	[CLKID_HEVCB_SEL]		= &s4_hevcb_sel.hw,
 	[CLKID_VPU_0_SEL]		= &s4_vpu_0_sel.hw,
 	[CLKID_VPU_0_DIV]		= &s4_vpu_0_div.hw,
 	[CLKID_VPU_0]			= &s4_vpu_0.hw,
@@ -3336,6 +3462,13 @@ static struct clk_hw *sc2_peripherals_hw_clks[] = {
 	[CLKID_HEVCF_P1_DIV]		= &s4_hevcf_p1_div.hw,
 	[CLKID_HEVCF_P1]		= &s4_hevcf_p1.hw,
 	[CLKID_HEVCF_SEL]		= &s4_hevcf_sel.hw,
+	[CLKID_HEVCB_P0_SEL]		= &s4_hevcb_p0_sel.hw,
+	[CLKID_HEVCB_P0_DIV]		= &s4_hevcb_p0_div.hw,
+	[CLKID_HEVCB_P0]		= &s4_hevcb_p0.hw,
+	[CLKID_HEVCB_P1_SEL]		= &s4_hevcb_p1_sel.hw,
+	[CLKID_HEVCB_P1_DIV]		= &s4_hevcb_p1_div.hw,
+	[CLKID_HEVCB_P1]		= &s4_hevcb_p1.hw,
+	[CLKID_HEVCB_SEL]		= &s4_hevcb_sel.hw,
 	[CLKID_VPU_0_SEL]		= &s4_vpu_0_sel.hw,
 	[CLKID_VPU_0_DIV]		= &s4_vpu_0_div.hw,
 	[CLKID_VPU_0]			= &s4_vpu_0.hw,
