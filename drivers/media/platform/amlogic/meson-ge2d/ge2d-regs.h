@@ -8,8 +8,11 @@
 #ifndef __GE2D_REGS__
 #define __GE2D_REGS__
 
-/* Registers starts at (GE2D_REG(0x8a0 * 4) */
-#define GE2D_REG(x) ((0x8a0 + (x)) * 4)
+/*
+ * Offsets from GE2D_GEN_CTRL0, the position of the registers in the
+ * register area depends on the SoC.
+ */
+#define GE2D_REG(x) ((x) * 4)
 
 #define GE2D_GEN_CTRL0 GE2D_REG(0x00)
 

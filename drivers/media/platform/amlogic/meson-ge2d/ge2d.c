@@ -10,6 +10,7 @@
 #include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/property.h>
 #include <linux/reset.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -17,6 +18,7 @@
 #include <linux/regmap.h>
 
 #include <linux/platform_device.h>
+#include <linux/soc/amlogic/meson-canvas.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-ioctl.h>
@@ -87,14 +89,29 @@ static inline struct ge2d_ctx *file_to_ge2d_ctx(struct file *filp)
 	return container_of(file_to_v4l2_fh(filp), struct ge2d_ctx, fh);
 }
 
+/*
+ * struct ge2d_soc_data - SoC specific data
+ * @regs_offset:	byte offset of GE2D_GEN_CTRL0 in the register area
+ * @canvas:		buffers are addressed through the canvas look-up table
+ *			instead of the direct address registers
+ */
+struct ge2d_soc_data {
+	unsigned int regs_offset;
+	bool canvas;
+};
+
 struct meson_ge2d {
 	struct v4l2_device v4l2_dev;
 	struct v4l2_m2m_dev *m2m_dev;
 	struct video_device *vfd;
 
 	struct device *dev;
+	const struct ge2d_soc_data *data;
 	struct regmap *map;
-	struct clk *clk;
+
+	struct meson_canvas *canvas;
+	u8 canvas_in;
+	u8 canvas_out;
 
 	/* vb2 queue lock */
 	struct mutex mutex;
@@ -172,6 +189,43 @@ static struct ge2d_frame *get_frame(struct ge2d_ctx *ctx,
 	}
 }
 
+static void ge2d_set_buffers(struct meson_ge2d *ge2d, struct ge2d_ctx *ctx)
+{
+	dma_addr_t in = vb2_dma_contig_plane_dma_addr(&ctx->in.buf->vb2_buf, 0);
+	dma_addr_t out = vb2_dma_contig_plane_dma_addr(&ctx->out.buf->vb2_buf, 0);
+
+	if (ge2d->canvas) {
+		/* SRC2 and DST1 both use the CAPTURE buffer */
+		meson_canvas_config(ge2d->canvas, ge2d->canvas_in, in,
+				    ctx->in.pix_fmt.bytesperline,
+				    ctx->in.pix_fmt.height,
+				    MESON_CANVAS_WRAP_NONE,
+				    MESON_CANVAS_BLKMODE_LINEAR, 0);
+		meson_canvas_config(ge2d->canvas, ge2d->canvas_out, out,
+				    ctx->out.pix_fmt.bytesperline,
+				    ctx->out.pix_fmt.height,
+				    MESON_CANVAS_WRAP_NONE,
+				    MESON_CANVAS_BLKMODE_LINEAR, 0);
+
+		regmap_write(ge2d->map, GE2D_SRC1_CANVAS,
+			     FIELD_PREP(GE2D_SRC1_CANVAS_ADDR, ge2d->canvas_in));
+		regmap_write(ge2d->map, GE2D_SRC2_DST_CANVAS,
+			     FIELD_PREP(GE2D_SRC2_CANVAS_ADDR, ge2d->canvas_out) |
+			     FIELD_PREP(GE2D_DST1_CANVAS_ADDR, ge2d->canvas_out));
+		return;
+	}
+
+	regmap_write(ge2d->map, GE2D_SRC1_BADDR_CTRL, (in + 7) >> 3);
+	regmap_write(ge2d->map, GE2D_SRC1_STRIDE_CTRL,
+		     (ctx->in.pix_fmt.bytesperline + 7) >> 3);
+	regmap_write(ge2d->map, GE2D_SRC2_BADDR_CTRL, (out + 7) >> 3);
+	regmap_write(ge2d->map, GE2D_SRC2_STRIDE_CTRL,
+		     (ctx->out.pix_fmt.bytesperline + 7) >> 3);
+	regmap_write(ge2d->map, GE2D_DST1_BADDR_CTRL, (out + 7) >> 3);
+	regmap_write(ge2d->map, GE2D_DST1_STRIDE_CTRL,
+		     (ctx->out.pix_fmt.bytesperline + 7) >> 3);
+}
+
 static void ge2d_hw_start(struct meson_ge2d *ge2d)
 {
 	struct ge2d_ctx *ctx = ge2d->curr;
@@ -185,19 +239,7 @@ static void ge2d_hw_start(struct meson_ge2d *ge2d)
 
 	usleep_range(100, 200);
 
-	/* Implement CANVAS for non-AXG */
-	regmap_write(ge2d->map, GE2D_SRC1_BADDR_CTRL,
-		     (vb2_dma_contig_plane_dma_addr(&ctx->in.buf->vb2_buf, 0) + 7) >> 3);
-	regmap_write(ge2d->map, GE2D_SRC1_STRIDE_CTRL,
-		     (ctx->in.pix_fmt.bytesperline + 7) >> 3);
-	regmap_write(ge2d->map, GE2D_SRC2_BADDR_CTRL,
-		     (vb2_dma_contig_plane_dma_addr(&ctx->out.buf->vb2_buf, 0) + 7) >> 3);
-	regmap_write(ge2d->map, GE2D_SRC2_STRIDE_CTRL,
-		     (ctx->out.pix_fmt.bytesperline + 7) >> 3);
-	regmap_write(ge2d->map, GE2D_DST1_BADDR_CTRL,
-		     (vb2_dma_contig_plane_dma_addr(&ctx->out.buf->vb2_buf, 0) + 7) >> 3);
-	regmap_write(ge2d->map, GE2D_DST1_STRIDE_CTRL,
-		     (ctx->out.pix_fmt.bytesperline + 7) >> 3);
+	ge2d_set_buffers(ge2d, ctx);
 
 	regmap_write(ge2d->map, GE2D_GEN_CTRL0, 0);
 	regmap_write(ge2d->map, GE2D_GEN_CTRL1,
@@ -913,11 +955,43 @@ static const struct regmap_config meson_ge2d_regmap_conf = {
 	.max_register = GE2D_SRC2_STRIDE_CTRL,
 };
 
+static void ge2d_free_canvases(void *data)
+{
+	struct meson_ge2d *ge2d = data;
+
+	meson_canvas_free(ge2d->canvas, ge2d->canvas_in);
+	meson_canvas_free(ge2d->canvas, ge2d->canvas_out);
+}
+
+static int ge2d_get_canvases(struct meson_ge2d *ge2d)
+{
+	int ret;
+
+	ge2d->canvas = meson_canvas_get(ge2d->dev);
+	if (IS_ERR(ge2d->canvas))
+		return dev_err_probe(ge2d->dev, PTR_ERR(ge2d->canvas),
+				     "failed to get canvas\n");
+
+	ret = meson_canvas_alloc(ge2d->canvas, &ge2d->canvas_in);
+	if (ret)
+		return ret;
+
+	ret = meson_canvas_alloc(ge2d->canvas, &ge2d->canvas_out);
+	if (ret) {
+		meson_canvas_free(ge2d->canvas, ge2d->canvas_in);
+		return ret;
+	}
+
+	return devm_add_action_or_reset(ge2d->dev, ge2d_free_canvases, ge2d);
+}
+
 static int ge2d_probe(struct platform_device *pdev)
 {
 	struct reset_control *rst;
 	struct video_device *vfd;
 	struct meson_ge2d *ge2d;
+	struct clk_bulk_data *clks;
+	struct resource *res;
 	void __iomem *regs;
 	int ret = 0;
 	int irq;
@@ -932,11 +1006,21 @@ static int ge2d_probe(struct platform_device *pdev)
 	ge2d->dev = &pdev->dev;
 	mutex_init(&ge2d->mutex);
 
-	regs = devm_platform_ioremap_resource(pdev, 0);
+	ge2d->data = device_get_match_data(&pdev->dev);
+	if (!ge2d->data)
+		return -ENODEV;
+
+	regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(regs))
 		return PTR_ERR(regs);
 
-	ge2d->map = devm_regmap_init_mmio(ge2d->dev, regs,
+	if (resource_size(res) < ge2d->data->regs_offset +
+				 meson_ge2d_regmap_conf.max_register + 4)
+		return dev_err_probe(ge2d->dev, -EINVAL,
+				     "register area too small\n");
+
+	ge2d->map = devm_regmap_init_mmio(ge2d->dev,
+					  regs + ge2d->data->regs_offset,
 					  &meson_ge2d_regmap_conf);
 	if (IS_ERR(ge2d->map))
 		return PTR_ERR(ge2d->map);
@@ -955,25 +1039,23 @@ static int ge2d_probe(struct platform_device *pdev)
 		return PTR_ERR(rst);
 	}
 
-	ge2d->clk = devm_clk_get(ge2d->dev, NULL);
-	if (IS_ERR(ge2d->clk)) {
-		dev_err(ge2d->dev, "failed to get clock\n");
-		return PTR_ERR(ge2d->clk);
+	if (ge2d->data->canvas) {
+		ret = ge2d_get_canvases(ge2d);
+		if (ret)
+			return ret;
 	}
 
 	reset_control_assert(rst);
 	udelay(1);
 	reset_control_deassert(rst);
 
-	ret = clk_prepare_enable(ge2d->clk);
-	if (ret) {
-		dev_err(ge2d->dev, "Cannot enable ge2d sclk: %d\n", ret);
-		return ret;
-	}
+	ret = devm_clk_bulk_get_all_enabled(ge2d->dev, &clks);
+	if (ret < 0)
+		return dev_err_probe(ge2d->dev, ret, "failed to enable clocks\n");
 
 	ret = v4l2_device_register(&pdev->dev, &ge2d->v4l2_dev);
 	if (ret)
-		goto disable_clks;
+		return ret;
 
 	vfd = video_device_alloc();
 	if (!vfd) {
@@ -1014,8 +1096,6 @@ rel_vdev:
 	video_device_release(ge2d->vfd);
 unreg_v4l2_dev:
 	v4l2_device_unregister(&ge2d->v4l2_dev);
-disable_clks:
-	clk_disable_unprepare(ge2d->clk);
 
 	return ret;
 }
@@ -1027,12 +1107,25 @@ static void ge2d_remove(struct platform_device *pdev)
 	video_unregister_device(ge2d->vfd);
 	v4l2_m2m_release(ge2d->m2m_dev);
 	v4l2_device_unregister(&ge2d->v4l2_dev);
-	clk_disable_unprepare(ge2d->clk);
 }
+
+static const struct ge2d_soc_data ge2d_axg_data = {
+	.regs_offset = 0x8a0 * 4,
+};
+
+static const struct ge2d_soc_data ge2d_sc2_data = {
+	.regs_offset = 0xa0 * 4,
+	.canvas = true,
+};
 
 static const struct of_device_id meson_ge2d_match[] = {
 	{
 		.compatible = "amlogic,axg-ge2d",
+		.data = &ge2d_axg_data,
+	},
+	{
+		.compatible = "amlogic,sc2-ge2d",
+		.data = &ge2d_sc2_data,
 	},
 	{},
 };
