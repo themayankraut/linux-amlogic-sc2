@@ -31,6 +31,7 @@
 #define ANACTRL_GP0PLL_CTRL4                       0x090
 #define ANACTRL_GP0PLL_CTRL5                       0x094
 #define ANACTRL_GP0PLL_CTRL6                       0x098
+#define ANACTRL_GP1PLL_CTRL0                       0x0c0
 #define ANACTRL_HIFIPLL_CTRL0                      0x100
 #define ANACTRL_HIFIPLL_CTRL1                      0x104
 #define ANACTRL_HIFIPLL_CTRL2                      0x108
@@ -1225,7 +1226,98 @@ static const struct meson_clkc_data s4_pll_clkc_data = {
 };
 
 /* SC2: the S4 clocks plus the PCIe PLL */
-static struct clk_hw *sc2_pll_hw_clks[CLKID_PCIE_PLL + 1];
+#define SC2_GP1_PLL_STEP0	3
+#define SC2_GP1_PLL_STEP1	4
+
+/* The GP1 PLL rates of Amlogic's 5.4 kernel for SC2 */
+static const unsigned long sc2_gp1_pll_rates[] = {
+	1200000000, 1500000000,
+};
+
+static struct clk_regmap sc2_gp1_pll_dco = {
+	.data = &(struct meson_clk_pll_data){
+		.en = {
+			.reg_off = ANACTRL_GP1PLL_CTRL0,
+			.shift   = 28,
+			.width   = 1,
+		},
+		.m = {
+			.reg_off = ANACTRL_GP1PLL_CTRL0,
+			.shift   = 0,
+			.width   = 8,
+		},
+		.n = {
+			.reg_off = ANACTRL_GP1PLL_CTRL0,
+			.shift   = 10,
+			.width   = 5,
+		},
+		.l = {
+			.reg_off = ANACTRL_GP1PLL_CTRL0,
+			.shift   = 31,
+			.width   = 1,
+		},
+		.rst = {
+			.reg_off = ANACTRL_GP1PLL_CTRL0,
+			.shift   = 29,
+			.width   = 1,
+		},
+	},
+	.hw.init = &(struct clk_init_data){
+		.name = "gp1_pll_dco",
+		.ops = &meson_clk_pll_ro_ops,
+		.parent_data = (const struct clk_parent_data []) {
+			{ .fw_name = "xtal", }
+		},
+		.num_parents = 1,
+		.flags = CLK_GET_RATE_NOCACHE,
+	},
+};
+
+static struct sc2_fw_pll sc2_gp1_pll = {
+	.clkr.data = &(struct meson_clk_pll_data){
+		.en = {
+			.reg_off = ANACTRL_GP1PLL_CTRL0,
+			.shift   = 28,
+			.width   = 1,
+		},
+		.m = {
+			.reg_off = ANACTRL_GP1PLL_CTRL0,
+			.shift   = 0,
+			.width   = 8,
+		},
+		.n = {
+			.reg_off = ANACTRL_GP1PLL_CTRL0,
+			.shift   = 10,
+			.width   = 5,
+		},
+		.l = {
+			.reg_off = ANACTRL_GP1PLL_CTRL0,
+			.shift   = 31,
+			.width   = 1,
+		},
+	},
+	.od = {
+		.reg_off = ANACTRL_GP1PLL_CTRL0,
+		.shift   = 16,
+		.width   = 3,
+	},
+	.step0 = SC2_GP1_PLL_STEP0,
+	.step1 = SC2_GP1_PLL_STEP1,
+	.rates = sc2_gp1_pll_rates,
+	.num_rates = ARRAY_SIZE(sc2_gp1_pll_rates),
+	.clkr.hw.init = &(struct clk_init_data){
+		.name = "gp1_pll",
+		.ops = &sc2_fw_pll_ops,
+		.parent_data = (const struct clk_parent_data []) {
+			{ .fw_name = "xtal", }
+		},
+		.num_parents = 1,
+		/* It may feed the DSU */
+		.flags = CLK_IS_CRITICAL,
+	},
+};
+
+static struct clk_hw *sc2_pll_hw_clks[CLKID_GP1_PLL + 1];
 
 static struct meson_clkc_data sc2_pll_clkc_data = {
 	.hw_clks = {
@@ -1258,6 +1350,8 @@ static int s4_pll_clkc_probe(struct platform_device *pdev)
 		sc2_pll_hw_clks[CLKID_PCIE_PLL_DCO_DIV2] = &sc2_pcie_pll_dco_div2.hw;
 		sc2_pll_hw_clks[CLKID_PCIE_PLL_OD] = &sc2_pcie_pll_od.hw;
 		sc2_pll_hw_clks[CLKID_PCIE_PLL] = &sc2_pcie_pll.hw;
+		sc2_pll_hw_clks[CLKID_GP1_PLL_DCO] = &sc2_gp1_pll_dco.hw;
+		sc2_pll_hw_clks[CLKID_GP1_PLL] = &sc2_gp1_pll.clkr.hw;
 	}
 
 #if IS_REACHABLE(CONFIG_MESON_SM)
@@ -1269,6 +1363,7 @@ static int s4_pll_clkc_probe(struct platform_device *pdev)
 		of_node_put(np);
 		if (!s4_sys_pll.fw)
 			return -EPROBE_DEFER;
+		sc2_gp1_pll.fw = s4_sys_pll.fw;
 	}
 #endif
 
