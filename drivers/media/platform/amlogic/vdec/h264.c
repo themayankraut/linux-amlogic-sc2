@@ -805,19 +805,32 @@ static int get_col_buf_index_by_poc(struct aml_h264_ctx *h264_ctx, int poc)
 static int alloc_colocate_cma(struct aml_h264_ctx *h264_ctx,
 			      struct aml_vdec_ctx *ctx)
 {
+	u32 one_col_buf_size = h264_ctx->mb_total * COL_SIZE_FOR_ONE_MB;
 	int alloc_size = 0;
 	int i;
 	struct aml_vdec_hw *hw;
-
-	if (h264_ctx->collated_cma_vaddr)
-		return 0;
 
 	hw = vdec_get_hw(ctx->dev);
 	if (!hw)
 		return -1;
 
-	/* 96 :col buf size for each mb */
-	h264_ctx->one_col_buf_size = h264_ctx->mb_total * 96;
+	/*
+	 * The buffers keep the size of the first picture they were made for.
+	 * A larger picture - a new sequence, which starts with an IDR picture
+	 * and so leaves no colocated data worth keeping - needs larger ones,
+	 * or the hardware writes its motion vectors past their end.
+	 */
+	if (h264_ctx->collated_cma_vaddr) {
+		if (one_col_buf_size <= h264_ctx->one_col_buf_size)
+			return 0;
+		dma_free_coherent(hw->dev, h264_ctx->col_buf_alloc_size,
+				  h264_ctx->collated_cma_vaddr,
+				  h264_ctx->collated_cma_addr);
+		h264_ctx->collated_cma_vaddr = NULL;
+		h264_ctx->col_buf_alloc_size = 0;
+	}
+
+	h264_ctx->one_col_buf_size = one_col_buf_size;
 	alloc_size = PAGE_ALIGN(h264_ctx->one_col_buf_size *
 			(h264_ctx->max_num_ref_frames + COL_BUFFER_MARGIN));
 	h264_ctx->collated_cma_vaddr = dma_alloc_coherent(hw->dev, alloc_size,
