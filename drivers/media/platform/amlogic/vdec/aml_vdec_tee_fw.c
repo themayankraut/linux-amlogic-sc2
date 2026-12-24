@@ -208,14 +208,26 @@ int load_firmware(struct aml_vdec_hw *hw, u32 type)
 	if (type == CODEC_TYPE_AV1 || type == CODEC_TYPE_VP9 ||
 	    type == CODEC_TYPE_HEVC)
 		return 0;
+	/*
+	 * The microcode stays in VDEC_1 across the per-job core resets, as in
+	 * the vendor driver: load it once per codec, not for every picture.
+	 * Each load has the secure world decrypt and copy the image, which
+	 * cost about a CPU core in secure monitor time at 1080p30 H.264.
+	 */
+	if (hw->vdec_fw == type + 1)
+		return 0;
 	video_fw = &firmware[type];
 
 	meson_sm_call(hw->sec_fw, SM_LOAD_VIDEO_FW, &ret,
 		      video_fw->fw_format, video_fw->core,
 		      video_fw->is_swap, 0, 0);
-	if (ret < 0)
+	if (ret < 0) {
 		dev_err(hw->dev, "loading fw type %d core %d, ret %x\n",
 			video_fw->fw_format, video_fw->core, ret);
+		hw->vdec_fw = 0;
+	} else {
+		hw->vdec_fw = type + 1;
+	}
 
 	return ret;
 }

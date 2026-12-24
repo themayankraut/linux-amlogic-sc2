@@ -379,6 +379,8 @@ static void vdec_poweroff(struct aml_vdec_hw *hw, enum vdec_type_e core)
 		goto out;
 
 	hw->pm->power_off(hw, core);
+	if (core == VDEC)
+		hw->vdec_fw = 0;
 
 out:
 	mutex_unlock(&hw->pm_mutex);

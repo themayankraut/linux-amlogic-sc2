@@ -424,6 +424,8 @@ static void m2mops_vdec_device_run(void *m2m_priv)
 	return;
 
 err_cancel_job:
+	/* a failed job may have left the core unusable: reload its microcode */
+	dev->dec_hw->vdec_fw = 0;
 	/*
 	 * Whatever went wrong, the request must not be left incomplete or the
 	 * client waits for it forever.  AV1 completes it in its own done path

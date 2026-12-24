@@ -148,6 +148,11 @@ struct aml_vdec_hw {
 	 */
 	int hevc_fw;
 	/*
+	 * Codec whose microcode is loaded into VDEC_1, plus one; 0 when none,
+	 * when the core was powered off since or when a job on it failed.
+	 */
+	int vdec_fw;
+	/*
 	 * The HEVC core runs a swap build of the microcode, and the address
 	 * of its swap area that secure world wrote to HEVC_STREAM_SWAP_BUFFER2
 	 * while loading it; 0 when secure world left the register clear.
