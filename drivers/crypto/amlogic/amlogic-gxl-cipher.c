@@ -44,6 +44,9 @@ static bool meson_cipher_need_fallback(struct skcipher_request *areq)
 			return true;
 		if (src_sg->length != dst_sg->length)
 			return true;
+		/* the descriptor length field has 17 bits */
+		if (src_sg->length > DESC_MAXLEN)
+			return true;
 		if (!IS_ALIGNED(src_sg->offset, sizeof(u32)))
 			return true;
 		if (!IS_ALIGNED(dst_sg->offset, sizeof(u32)))
