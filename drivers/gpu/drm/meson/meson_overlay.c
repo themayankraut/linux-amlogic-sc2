@@ -310,8 +310,8 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
 	temp = vd_start_lines + (temp_height * ratio_y >> 18);
 	vd_end_lines = (temp <= (h_in - 1)) ? temp : (h_in - 1);
 
-	vd_start_lines += crop_left;
-	vd_end_lines += crop_left;
+	vd_start_lines += crop_top;
+	vd_end_lines += crop_top;
 
 	/*
 	 * TOFIX: Input frames are handled and scaled like progressive frames,
@@ -369,8 +369,8 @@ static void meson_overlay_setup_scaler_params(struct meson_drm *priv,
 	hsc_endp = min_t(int, end, min_t(int, crtc_width - 1,
 					 video_left + video_width - 1));
 
-	hd_start_lines += crop_top;
-	hd_end_lines += crop_top;
+	hd_start_lines += crop_left;
+	hd_end_lines += crop_left;
 
 	DRM_DEBUG("hsc startp %d endp %d start_lines %d end_lines %d\n",
 		 hsc_startp, hsc_endp, hd_start_lines, hd_end_lines);
