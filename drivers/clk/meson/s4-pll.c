@@ -277,6 +277,8 @@ static const struct clk_ops sc2_fw_pll_ops = {
 static const unsigned long sc2_sys_pll_rates[] = {
 	1200000000, 1404000000, 1500000000, 1512000000, 1608000000,
 	1704000000, 1800000000, 1908000000, 2004000000,
+	/* Not in Amlogic's table: an opt-in step of the JMSC200A (DCO 4200 MHz) */
+	2100000000,
 };
 
 static struct clk_regmap s4_sys_pll_dco = {
