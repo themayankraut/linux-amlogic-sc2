@@ -40,13 +40,17 @@ properties:
     items:
       - description: DOS bus clock
       - description: VDEC core clock
-      - description: HEVC core clock
+      - description: HEVC core clock (front end)
+      - description: HEVC core back-end clock, where the boot firmware leaves it off
+    minItems: 3
 
   clock-names:
     items:
       - const: dos
       - const: vdec
       - const: hevcf
+      - const: hevcb
+    minItems: 3
 
   power-domains:
     items:
