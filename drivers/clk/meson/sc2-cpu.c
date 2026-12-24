@@ -582,6 +582,103 @@ static struct sc2_cpu_clk_dyn_nb_data sc2_cpu_clk_dyn0_nb_data = {
 	.nb.notifier_call = sc2_cpu_clk_dyn_notifier_cb,
 };
 
+/*
+ * The DSU runs from the CPU supply. Give it the rates Amlogic's 5.4 kernel
+ * pairs with each CPU frequency, so that it never needs more voltage than
+ * the current CPU operating point provides: the GP1 PLL at 1.5 GHz above a
+ * CPU clock of 1.8 GHz and at 1.2 GHz from 1.2 GHz. Below 1.2 GHz Amlogic's
+ * kernel runs the DSU from the CPU clock; use the fixed PLL divided by 2
+ * (1 GHz) instead, which Amlogic's kernel pairs with the voltage of the 1 GHz
+ * CPU step, so that the DSU never has to follow the CPU clock through its
+ * glitch-free switches.
+ */
+#define SC2_DSU_HIGH_RATE	1500000000UL
+#define SC2_DSU_MID_RATE	1200000000UL
+#define SC2_DSU_LOW_RATE	1000000000UL
+
+struct sc2_dsu_data {
+	struct notifier_block nb;
+	struct device *dev;
+	struct clk *gp1;
+	unsigned long rate;
+	bool sys_pll_change;
+};
+
+static unsigned long sc2_dsu_rate_for_cpu(unsigned long cpu_rate)
+{
+	if (cpu_rate > 1800000000UL)
+		return SC2_DSU_HIGH_RATE;
+	if (cpu_rate >= 1200000000UL)
+		return SC2_DSU_MID_RATE;
+	return SC2_DSU_LOW_RATE;
+}
+
+static int sc2_dsu_set_rate(struct sc2_dsu_data *dsu, unsigned long rate)
+{
+	struct clk_hw *src;
+	int ret;
+
+	if (!dsu->gp1 || rate == dsu->rate)
+		return 0;
+
+	/* Run the DSU from the oscillator through dyn1 while dyn0 changes */
+	ret = clk_hw_set_parent(&sc2_dsu_clk_dyn1_sel.hw,
+				clk_hw_get_parent_by_index(&sc2_dsu_clk_dyn1_sel.hw, 0));
+	if (!ret)
+		ret = clk_hw_set_parent(&sc2_dsu_clk_dyn1.hw,
+					&sc2_dsu_clk_dyn1_sel.hw);
+	if (!ret)
+		ret = clk_hw_set_parent(&sc2_dsu_clk_dyn.hw, &sc2_dsu_clk_dyn1.hw);
+	if (ret)
+		return ret;
+
+	fsleep(10);
+
+	src = clk_hw_get_parent_by_index(&sc2_dsu_clk_dyn0_sel.hw, 1);
+	if (rate != SC2_DSU_LOW_RATE) {
+		ret = clk_set_rate(dsu->gp1, rate);
+		if (!ret && clk_get_rate(dsu->gp1) == rate) {
+			src = clk_hw_get_parent_by_index(&sc2_dsu_clk_dyn0_sel.hw, 3);
+		} else {
+			dev_warn(dsu->dev, "GP1 PLL not at %lu Hz, DSU at 1 GHz\n",
+				 rate);
+			rate = SC2_DSU_LOW_RATE;
+		}
+	}
+
+	ret = clk_hw_set_parent(&sc2_dsu_clk_dyn0_sel.hw, src);
+	if (!ret)
+		ret = clk_hw_set_parent(&sc2_dsu_clk_dyn0.hw,
+					&sc2_dsu_clk_dyn0_sel.hw);
+	if (!ret)
+		ret = clk_hw_set_parent(&sc2_dsu_clk_dyn.hw, &sc2_dsu_clk_dyn0.hw);
+	if (ret)
+		return ret;
+
+	fsleep(10);
+	dsu->rate = rate;
+
+	return 0;
+}
+
+/* Follow the CPU clock, except while the system PLL changes */
+static int sc2_dsu_notifier_cb(struct notifier_block *nb, unsigned long event,
+			       void *data)
+{
+	struct sc2_dsu_data *dsu = container_of(nb, struct sc2_dsu_data, nb);
+	struct clk_notifier_data *ndata = data;
+
+	if (event != POST_RATE_CHANGE || dsu->sys_pll_change)
+		return NOTIFY_DONE;
+
+	return notifier_from_errno(sc2_dsu_set_rate(dsu,
+				   sc2_dsu_rate_for_cpu(ndata->new_rate)));
+}
+
+static struct sc2_dsu_data sc2_dsu_data = {
+	.nb.notifier_call = sc2_dsu_notifier_cb,
+};
+
 struct sc2_cpu_clk_sys_pll_nb_data {
 	struct notifier_block nb;
 	struct device *dev;
@@ -605,19 +702,27 @@ static int sc2_cpu_clk_sys_pll_notifier_cb(struct notifier_block *nb,
 	switch (event) {
 	case PRE_RATE_CHANGE:
 		nb_data->new_rate = ndata->new_rate;
+		sc2_dsu_data.sys_pll_change = true;
 		clk_hw_set_parent(&sc2_cpu_clk.hw, &sc2_cpu_clk_dyn.hw);
 		udelay(100);
 		return NOTIFY_OK;
 	case POST_RATE_CHANGE:
+		/* Moving the CPU back updates the DSU through its notifier */
+		sc2_dsu_data.sys_pll_change = false;
 		if (ndata->new_rate != nb_data->new_rate) {
 			dev_err(nb_data->dev,
 				"system PLL at %lu Hz instead of %lu Hz, CPU stays on the dynamic clock\n",
 				ndata->new_rate, nb_data->new_rate);
+			sc2_dsu_set_rate(&sc2_dsu_data,
+					 sc2_dsu_rate_for_cpu(clk_hw_get_rate(&sc2_cpu_clk.hw)));
 			return NOTIFY_OK;
 		}
 		clk_hw_set_parent(&sc2_cpu_clk.hw,
 				  clk_hw_get_parent_by_index(&sc2_cpu_clk.hw, 1));
 		udelay(100);
+		return NOTIFY_OK;
+	case ABORT_RATE_CHANGE:
+		sc2_dsu_data.sys_pll_change = false;
 		return NOTIFY_OK;
 	default:
 		return NOTIFY_DONE;
@@ -639,6 +744,35 @@ static int sc2_cpu_clkc_register_notifier(struct device *dev,
 		return PTR_ERR(clk);
 
 	return devm_clk_notifier_register(dev, clk, nb);
+}
+
+static int sc2_dsu_init(struct device *dev)
+{
+	struct sc2_dsu_data *dsu = &sc2_dsu_data;
+	int ret;
+
+	dsu->dev = dev;
+	dsu->gp1 = devm_clk_get_optional(dev, "gp1_pll");
+	if (IS_ERR(dsu->gp1))
+		return dev_err_probe(dev, PTR_ERR(dsu->gp1), "no GP1 PLL\n");
+	if (!dsu->gp1) {
+		dev_info(dev, "no GP1 PLL, DSU clock left as is\n");
+		return 0;
+	}
+
+	/* Set the DSU tree up for the current CPU rate, then run the DSU from it */
+	ret = sc2_dsu_set_rate(dsu,
+			       sc2_dsu_rate_for_cpu(clk_hw_get_rate(&sc2_cpu_clk.hw)));
+	if (!ret)
+		ret = clk_hw_set_parent(&sc2_dsu_clk_final.hw, &sc2_dsu_clk_dyn.hw);
+	if (!ret)
+		ret = clk_hw_set_parent(&sc2_dsu_clk.hw, &sc2_dsu_clk_final.hw);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set up the DSU clock\n");
+
+	dev_info(dev, "DSU clock %lu Hz\n", clk_hw_get_rate(&sc2_dsu_clk.hw));
+
+	return sc2_cpu_clkc_register_notifier(dev, &sc2_cpu_clk.hw, &dsu->nb);
 }
 
 static int sc2_cpu_clkc_probe(struct platform_device *pdev)
@@ -715,6 +849,10 @@ static int sc2_cpu_clkc_probe(struct platform_device *pdev)
 					 &sc2_cpu_clk_sys_pll_nb_data.nb);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register the PLL notifier\n");
+
+	ret = sc2_dsu_init(dev);
+	if (ret)
+		return ret;
 
 	return devm_of_clk_add_hw_provider(dev, meson_clk_hw_get, &sc2_cpu_clks);
 }
