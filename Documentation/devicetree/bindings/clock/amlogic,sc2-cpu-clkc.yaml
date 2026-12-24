@@ -12,25 +12,30 @@ maintainers:
 description:
   The CPU clock control register of the Amlogic SC2 SoC can only be accessed
   by the secure firmware. The CPU clock controller is a child node of the
-  secure monitor and drives the CPU clock tree through the firmware.
+  secure monitor and drives the CPU clock tree through the firmware, and the
+  clock tree of the DSU (the cluster's shared logic and L3 cache) next to it.
 
 properties:
   compatible:
     const: amlogic,sc2-cpu-clkc
 
   clocks:
+    minItems: 4
     items:
       - description: input oscillator
       - description: fixed PLL divided by 2
       - description: fixed PLL divided by 3
       - description: system PLL
+      - description: GP1 PLL, a source of the DSU clock
 
   clock-names:
+    minItems: 4
     items:
       - const: xtal
       - const: fclk_div2
       - const: fclk_div3
       - const: sys_pll
+      - const: gp1_pll
 
   "#clock-cells":
     const: 1
@@ -56,8 +61,10 @@ examples:
                 clocks = <&xtal>,
                          <&clkc_pll CLKID_FCLK_DIV2>,
                          <&clkc_pll CLKID_FCLK_DIV3>,
-                         <&clkc_pll CLKID_SYS_PLL>;
-                clock-names = "xtal", "fclk_div2", "fclk_div3", "sys_pll";
+                         <&clkc_pll CLKID_SYS_PLL>,
+                         <&clkc_pll CLKID_GP1_PLL>;
+                clock-names = "xtal", "fclk_div2", "fclk_div3", "sys_pll",
+                              "gp1_pll";
                 #clock-cells = <1>;
             };
         };
