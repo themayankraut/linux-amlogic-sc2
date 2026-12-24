@@ -212,8 +212,10 @@
 				clocks = <&xtal>,
 					 <&clkc_pll CLKID_FCLK_DIV2>,
 					 <&clkc_pll CLKID_FCLK_DIV3>,
-					 <&clkc_pll CLKID_SYS_PLL>;
-				clock-names = "xtal", "fclk_div2", "fclk_div3", "sys_pll";
+					 <&clkc_pll CLKID_SYS_PLL>,
+					 <&clkc_pll CLKID_GP1_PLL>;
+				clock-names = "xtal", "fclk_div2", "fclk_div3", "sys_pll",
+					      "gp1_pll";
 				#clock-cells = <1>;
 			};
 
