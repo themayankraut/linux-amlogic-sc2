@@ -23,6 +23,7 @@ properties:
       - items:
           - enum:
               - amlogic,pinctrl-a5
+              - amlogic,pinctrl-sc2
           - const: amlogic,pinctrl-a4
       - items:
           - enum:
