@@ -1264,6 +1264,9 @@ int aml_vp9_config_picture(struct aml_vdec_hw *hw)
 	} else {
 		dw_y = vp9_slots[vp9_cur_slot].dw_p;
 		dw_c = dw_y + width * height;
+		/* the CPU may have read it since the last picture */
+		dma_sync_single_for_device(hw->dev, dw_y, vp9_slot_dw_size,
+					   DMA_FROM_DEVICE);
 	}
 	wr(hw, HEVC_SAO_Y_START_ADDR, dw_y);
 	wr(hw, HEVC_SAO_Y_WPTR, dw_y);

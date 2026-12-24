@@ -1111,6 +1111,9 @@ static void h265_config_sao(struct aml_hevc_ctx *h)
 	} else {
 		dw_y = cur->dw_p;
 		dw_c = dw_y + h->pic_w * h->pic_h;
+		/* the CPU may have read it since the last picture */
+		dma_sync_single_for_device(hw->dev, cur->dw_p, h->dw_size,
+					   DMA_FROM_DEVICE);
 	}
 
 	v = read_dos_reg(hw, HEVC_SAO_CTRL0);
