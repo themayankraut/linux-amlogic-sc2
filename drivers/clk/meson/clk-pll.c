@@ -69,12 +69,23 @@ static unsigned long __pll_params_to_rate(unsigned long parent_rate,
 	return DIV_ROUND_UP_ULL(rate, n);
 }
 
+static int meson_clk_pll_is_enabled(struct clk_hw *hw);
+
 static unsigned long meson_clk_pll_recalc_rate(struct clk_hw *hw,
 						unsigned long parent_rate)
 {
 	struct clk_regmap *clk = to_clk_regmap(hw);
 	struct meson_clk_pll_data *pll = meson_clk_pll_data(clk);
 	unsigned int m, n, frac;
+
+	/*
+	 * A PLL that is kept running is only offered once it runs and is
+	 * locked: a clock switching to it (a glitch-free mux for example)
+	 * must not find it stopped.
+	 */
+	if ((pll->flags & CLK_MESON_PLL_KEEP_RUNNING) &&
+	    !meson_clk_pll_is_enabled(hw))
+		return 0;
 
 	n = meson_parm_read(clk->map, &pll->n);
 
@@ -369,6 +380,13 @@ static int meson_clk_pll_enable(struct clk_hw *hw)
 	/* Enable the pll */
 	meson_parm_write(clk->map, &pll->en, 1);
 
+	/*
+	 * Amlogic's sequence lets the PLL settle for 50us before it leaves
+	 * reset: the GP0 PLL may otherwise fail to lock.
+	 */
+	if (pll->flags & CLK_MESON_PLL_KEEP_RUNNING)
+		udelay(50);
+
 	/* Take the pll out reset */
 	if (MESON_PARM_APPLICABLE(&pll->rst))
 		meson_parm_write(clk->map, &pll->rst, 0);
@@ -398,7 +416,7 @@ static int meson_clk_pll_enable(struct clk_hw *hw)
 	return 0;
 }
 
-static void meson_clk_pll_disable(struct clk_hw *hw)
+static void meson_clk_pll_power_off(struct clk_hw *hw)
 {
 	struct clk_regmap *clk = to_clk_regmap(hw);
 	struct meson_clk_pll_data *pll = meson_clk_pll_data(clk);
@@ -413,6 +431,18 @@ static void meson_clk_pll_disable(struct clk_hw *hw)
 	/* Disable PLL internal self-adaption current module */
 	if (MESON_PARM_APPLICABLE(&pll->current_en))
 		meson_parm_write(clk->map, &pll->current_en, 0);
+}
+
+static void meson_clk_pll_disable(struct clk_hw *hw)
+{
+	struct clk_regmap *clk = to_clk_regmap(hw);
+	struct meson_clk_pll_data *pll = meson_clk_pll_data(clk);
+
+	/* Stays running and locked for its next user */
+	if (pll->flags & CLK_MESON_PLL_KEEP_RUNNING)
+		return;
+
+	meson_clk_pll_power_off(hw);
 }
 
 static int meson_clk_pll_set_rate(struct clk_hw *hw, unsigned long rate,
@@ -435,7 +465,7 @@ static int meson_clk_pll_set_rate(struct clk_hw *hw, unsigned long rate,
 
 	enabled = meson_parm_read(clk->map, &pll->en);
 	if (enabled)
-		meson_clk_pll_disable(hw);
+		meson_clk_pll_power_off(hw);
 
 	meson_parm_write(clk->map, &pll->n, n);
 	meson_parm_write(clk->map, &pll->m, m);
@@ -445,11 +475,22 @@ static int meson_clk_pll_set_rate(struct clk_hw *hw, unsigned long rate,
 		meson_parm_write(clk->map, &pll->frac, frac);
 	}
 
-	/* If the pll is stopped, bail out now */
-	if (!enabled)
+	/*
+	 * If the pll is stopped, bail out now. A PLL that is kept running
+	 * is started right away instead: Amlogic's sequence programs and
+	 * starts a PLL together, as one enabled long after it was set up
+	 * may fail to lock.
+	 */
+	if (!enabled && !(pll->flags & CLK_MESON_PLL_KEEP_RUNNING))
 		return 0;
 
 	ret = meson_clk_pll_enable(hw);
+	if (ret && (pll->flags & CLK_MESON_PLL_KEEP_RUNNING)) {
+		pr_err("%s: pll %s didn't lock at %lu Hz, leaving it off\n",
+		       __func__, clk_hw_get_name(hw), rate);
+		meson_clk_pll_power_off(hw);
+		return ret;
+	}
 	if (ret) {
 		pr_warn("%s: pll %s didn't lock, trying to set old rate %lu\n",
 			__func__, clk_hw_get_name(hw), old_rate);

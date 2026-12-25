@@ -29,6 +29,11 @@ struct pll_mult_range {
 
 #define CLK_MESON_PLL_ROUND_CLOSEST	BIT(0)
 #define CLK_MESON_PLL_NOINIT_ENABLED	BIT(1)
+/*
+ * Start the PLL when its rate is set and keep it running from then on;
+ * report its rate only while it runs and is locked
+ */
+#define CLK_MESON_PLL_KEEP_RUNNING	BIT(2)
 
 struct meson_clk_pll_data {
 	struct parm en;
