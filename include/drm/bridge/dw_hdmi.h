@@ -123,6 +123,12 @@ struct dw_hdmi_phy_ops {
 	void (*update_hpd)(struct dw_hdmi *hdmi, void *data,
 			   bool force, bool disabled, bool rxsense);
 	void (*setup_hpd)(struct dw_hdmi *hdmi, void *data);
+	/*
+	 * Optional: return true when the bootloader left the PHY and the
+	 * controller sending this mode (CEA VIC, output bus format) exactly as
+	 * the setup would program it, so that the running link is kept.
+	 */
+	bool (*adopt_boot)(struct dw_hdmi *hdmi, void *data, u8 vic, u32 format);
 };
 
 struct dw_hdmi_plat_data {
@@ -176,6 +182,12 @@ struct dw_hdmi_plat_data {
 			     unsigned long mpixelclock);
 
 	unsigned int disable_cec : 1;
+	/*
+	 * The bootloader left the link running: keep its audio clock
+	 * regeneration (N/CTS) and audio clock until audio is opened, or the
+	 * link is set up again or powered off.
+	 */
+	unsigned int boot_link : 1;
 };
 
 struct dw_hdmi *dw_hdmi_probe(struct platform_device *pdev,

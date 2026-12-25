@@ -201,6 +201,11 @@ struct dw_hdmi {
 	unsigned int audio_cts;
 	unsigned int audio_n;
 	bool audio_enable;
+	/*
+	 * audio_lock-protected: N/CTS, the audio clock and the audio packets
+	 * are still those of the bootloader, see dw_hdmi_end_boot_audio().
+	 */
+	bool boot_audio;
 
 	unsigned int reg_shift;
 	struct regmap *regm;
@@ -703,7 +708,32 @@ static void hdmi_set_clk_regenerator(struct dw_hdmi *hdmi,
 	spin_lock_irq(&hdmi->audio_lock);
 	hdmi->audio_n = n;
 	hdmi->audio_cts = cts;
-	hdmi_set_cts_n(hdmi, cts, hdmi->audio_enable ? n : 0);
+	if (!hdmi->boot_audio)
+		hdmi_set_cts_n(hdmi, cts, hdmi->audio_enable ? n : 0);
+	spin_unlock_irq(&hdmi->audio_lock);
+}
+
+/*
+ * Like the vendor kernel, keep the audio clock regeneration (N/CTS), the
+ * audio clock and the audio packets that the bootloader sends on a boot
+ * link that is adopted: some sinks resynchronize the whole link, for
+ * seconds, when the ACR packets stop or change. They go to the regular
+ * audio code on the first audio open, a setup that does not adopt the boot
+ * link, a power off or a resume. Called with audio_lock held.
+ */
+static void __dw_hdmi_end_boot_audio(struct dw_hdmi *hdmi, const char *why)
+{
+	if (!hdmi->boot_audio)
+		return;
+
+	WRITE_ONCE(hdmi->boot_audio, false);
+	dev_dbg(hdmi->dev, "bootloader audio setup handed over (%s)\n", why);
+}
+
+static void dw_hdmi_end_boot_audio(struct dw_hdmi *hdmi, const char *why)
+{
+	spin_lock_irq(&hdmi->audio_lock);
+	__dw_hdmi_end_boot_audio(hdmi, why);
 	spin_unlock_irq(&hdmi->audio_lock);
 }
 
@@ -749,6 +779,7 @@ EXPORT_SYMBOL_GPL(dw_hdmi_set_sample_iec958);
 void dw_hdmi_set_sample_rate(struct dw_hdmi *hdmi, unsigned int rate)
 {
 	mutex_lock(&hdmi->audio_mutex);
+	dw_hdmi_end_boot_audio(hdmi, "sample rate");
 	hdmi->sample_rate = rate;
 	hdmi_set_clk_regenerator(hdmi, hdmi->hdmi_data.video_mode.mtmdsclock,
 				 hdmi->sample_rate);
@@ -920,6 +951,7 @@ void dw_hdmi_audio_enable(struct dw_hdmi *hdmi)
 	unsigned long flags;
 
 	spin_lock_irqsave(&hdmi->audio_lock, flags);
+	__dw_hdmi_end_boot_audio(hdmi, "audio open");
 	hdmi->audio_enable = true;
 	if (hdmi->enable_audio)
 		hdmi->enable_audio(hdmi);
@@ -932,6 +964,7 @@ void dw_hdmi_audio_disable(struct dw_hdmi *hdmi)
 	unsigned long flags;
 
 	spin_lock_irqsave(&hdmi->audio_lock, flags);
+	__dw_hdmi_end_boot_audio(hdmi, "audio close");
 	hdmi->audio_enable = false;
 	if (hdmi->disable_audio)
 		hdmi->disable_audio(hdmi);
@@ -2079,15 +2112,10 @@ void dw_hdmi_set_spd_infoframe(struct dw_hdmi *hdmi,
 }
 EXPORT_SYMBOL_GPL(dw_hdmi_set_spd_infoframe);
 
-static void hdmi_av_composer(struct dw_hdmi *hdmi,
-			     const struct drm_display_info *display,
-			     const struct drm_display_mode *mode)
+static void hdmi_update_video_clocks(struct dw_hdmi *hdmi,
+				     const struct drm_display_mode *mode)
 {
-	u8 inv_val, bytes;
-	const struct drm_hdmi_info *hdmi_info = &display->hdmi;
 	struct hdmi_vmode *vmode = &hdmi->hdmi_data.video_mode;
-	int hblank, vblank, h_de_hs, v_de_vs, hsync_len, vsync_len;
-	unsigned int vdisplay, hdisplay;
 
 	vmode->mpixelclock = mode->clock * 1000;
 
@@ -2114,6 +2142,17 @@ static void hdmi_av_composer(struct dw_hdmi *hdmi,
 		vmode->mtmdsclock /= 2;
 
 	dev_dbg(hdmi->dev, "final tmdsclock = %d\n", vmode->mtmdsclock);
+}
+
+static void hdmi_av_composer(struct dw_hdmi *hdmi,
+			     const struct drm_display_info *display,
+			     const struct drm_display_mode *mode)
+{
+	u8 inv_val, bytes;
+	const struct drm_hdmi_info *hdmi_info = &display->hdmi;
+	struct hdmi_vmode *vmode = &hdmi->hdmi_data.video_mode;
+	int hblank, vblank, h_de_hs, v_de_vs, hsync_len, vsync_len;
+	unsigned int vdisplay, hdisplay;
 
 	/* Set up HDMI_FC_INVIDCONF */
 	inv_val = (hdmi->hdmi_data.hdcp_enable ||
@@ -2343,6 +2382,7 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 			 const struct drm_connector *connector,
 			 const struct drm_display_mode *mode)
 {
+	bool adopted = false;
 	int ret;
 
 	hdmi_disable_overflow_interrupts(hdmi);
@@ -2387,27 +2427,41 @@ static int dw_hdmi_setup(struct dw_hdmi *hdmi,
 	hdmi->hdmi_data.hdcp_enable = 0;
 	hdmi->hdmi_data.video_mode.mdataenablepolarity = true;
 
-	/* HDMI Initialization Step B.1 */
-	hdmi_av_composer(hdmi, &connector->display_info, mode);
+	hdmi_update_video_clocks(hdmi, mode);
+	if (hdmi->phy.ops->adopt_boot && hdmi->sink_is_hdmi &&
+	    !connector->display_info.hdmi.scdc.scrambling.low_rates &&
+	    hdmi->hdmi_data.enc_in_bus_format == hdmi->hdmi_data.enc_out_bus_format)
+		adopted = hdmi->phy.ops->adopt_boot(hdmi, hdmi->phy.data, hdmi->vic,
+						    hdmi->hdmi_data.enc_out_bus_format);
 
-	/* HDMI Initializateion Step B.2 */
-	ret = hdmi->phy.ops->init(hdmi, hdmi->phy.data,
-				  &connector->display_info,
-				  &hdmi->previous_mode);
-	if (ret)
-		return ret;
-	hdmi->phy.enabled = true;
-
-	/* HDMI Initialization Step B.3 */
-	dw_hdmi_enable_video_path(hdmi);
+	if (adopted) {
+		/* The audio code writes the whole clock mask from this copy */
+		hdmi->mc_clkdis = hdmi_readb(hdmi, HDMI_MC_CLKDIS);
+		hdmi->phy.enabled = true;
+	} else {
+		dw_hdmi_end_boot_audio(hdmi, "mode set");
+		hdmi_av_composer(hdmi, &connector->display_info, mode);
+		ret = hdmi->phy.ops->init(hdmi, hdmi->phy.data,
+					  &connector->display_info,
+					  &hdmi->previous_mode);
+		if (ret)
+			return ret;
+		hdmi->phy.enabled = true;
+		dw_hdmi_enable_video_path(hdmi);
+	}
 
 	if (hdmi->sink_has_audio) {
 		dev_dbg(hdmi->dev, "sink has audio support\n");
 
 		/* HDMI Initialization Step E - Configure audio */
 		hdmi_clk_regenerator_update_pixel_clock(hdmi);
-		hdmi_enable_audio_clk(hdmi, hdmi->audio_enable);
+		/* A kept boot link keeps the audio clock of the bootloader */
+		if (!READ_ONCE(hdmi->boot_audio))
+			hdmi_enable_audio_clk(hdmi, hdmi->audio_enable);
 	}
+
+	if (adopted)
+		return 0;
 
 	/* not for DVI mode */
 	if (hdmi->sink_is_hdmi) {
@@ -2496,6 +2550,8 @@ static void dw_hdmi_poweron(struct dw_hdmi *hdmi)
 
 static void dw_hdmi_poweroff(struct dw_hdmi *hdmi)
 {
+	/* The link stops: the next power on sets up audio from scratch */
+	dw_hdmi_end_boot_audio(hdmi, "power off");
 	if (hdmi->phy.enabled) {
 		hdmi->phy.ops->disable(hdmi, hdmi->phy.data);
 		hdmi->phy.enabled = false;
@@ -3679,6 +3735,17 @@ struct dw_hdmi *dw_hdmi_probe(struct platform_device *pdev,
 		 prod_id1 & HDMI_PRODUCT_ID1_HDCP ? "with" : "without",
 		 hdmi->phy.name);
 
+	if (plat_data->boot_link) {
+		u8 n = (hdmi_readb(hdmi, HDMI_AUD_N3) & HDMI_AUD_N3_AUDN19_16_MASK) |
+		       hdmi_readb(hdmi, HDMI_AUD_N2) | hdmi_readb(hdmi, HDMI_AUD_N1);
+
+		/* The audio code writes the whole clock mask from this copy */
+		hdmi->mc_clkdis = hdmi_readb(hdmi, HDMI_MC_CLKDIS);
+		/* Keep the clock regeneration if the bootloader sends it */
+		hdmi->boot_audio = n && (hdmi_readb(hdmi, HDMI_FC_PACKET_TX_EN) &
+					 HDMI_FC_PACKET_TX_EN_ACR_ENABLE);
+	}
+
 	dw_hdmi_init_hw(hdmi);
 
 	irq = platform_get_irq(pdev, 0);
@@ -3868,6 +3935,7 @@ EXPORT_SYMBOL_GPL(dw_hdmi_unbind);
 
 void dw_hdmi_resume(struct dw_hdmi *hdmi)
 {
+	dw_hdmi_end_boot_audio(hdmi, "resume");
 	dw_hdmi_init_hw(hdmi);
 }
 EXPORT_SYMBOL_GPL(dw_hdmi_resume);
