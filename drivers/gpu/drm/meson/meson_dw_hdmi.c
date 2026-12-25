@@ -9,6 +9,7 @@
 #include <linux/firmware/meson/meson_sm.h>
 #include <linux/component.h>
 #include <linux/kernel.h>
+#include <linux/media-bus-format.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
@@ -125,7 +126,10 @@
 
 /* Synopsys controller registers, see bridge/synopsys/dw-hdmi.h */
 #define DWC_VP_PR_CD			0x0801
+#define DWC_FC_INVIDCONF		0x1000
+#define  DWC_FC_INVIDCONF_HDMI		BIT(3)
 #define DWC_FC_AVICONF0			0x1019
+#define DWC_FC_AVIVID			0x101c
 #define DWC_FC_SCRAMBLER_CTRL		0x10e1
 #define DWC_MC_CLKDIS			0x4001
 #define  DWC_MC_CLKDIS_PIXELCLK		BIT(0)
@@ -328,6 +332,25 @@ static inline void dw_hdmi_g12a_dwc_write(struct meson_dw_hdmi *dw_hdmi,
 
 /* Bridge */
 
+/* SC2 PHY settings for the TMDS character rate (in kHz): CNTL0, CNTL3, CNTL5 */
+static void meson_hdmi_sc2_phy_settings(unsigned int tmds_rate, u32 cntl[3])
+{
+	if (tmds_rate >= 371250) {
+		/* 5.94Gbps, 3.7125Gbps */
+		cntl[0] = 0x37eb65c4;
+		cntl[2] = 0x0000080b;
+	} else if (tmds_rate >= 297000) {
+		/* 2.97Gbps */
+		cntl[0] = 0x33eb42a2;
+		cntl[2] = 0x00000003;
+	} else {
+		/* 1.485Gbps, and below */
+		cntl[0] = 0x33eb4252;
+		cntl[2] = 0x00000003;
+	}
+	cntl[1] = 0x2ab0ff3b;
+}
+
 /* Setup PHY bandwidth modes for the TMDS character rate (in kHz) */
 static void meson_hdmi_phy_setup_mode(struct meson_dw_hdmi *dw_hdmi,
 				      unsigned int tmds_rate)
@@ -391,22 +414,12 @@ static void meson_hdmi_phy_setup_mode(struct meson_dw_hdmi *dw_hdmi,
 		}
 	} else if (dw_hdmi_is_compatible(dw_hdmi,
 					 "amlogic,meson-sc2-dw-hdmi")) {
-		if (tmds_rate >= 371250) {
-			/* 5.94Gbps, 3.7125Gbps */
-			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x0000080b);
-			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x37eb65c4);
-			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
-		} else if (tmds_rate >= 297000) {
-			/* 2.97Gbps */
-			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x00000003);
-			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33eb42a2);
-			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
-		} else {
-			/* 1.485Gbps, and below */
-			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, 0x00000003);
-			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, 0x33eb4252);
-			meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, 0x2ab0ff3b);
-		}
+		u32 cntl[3];
+
+		meson_hdmi_sc2_phy_settings(tmds_rate, cntl);
+		meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL5, cntl[2]);
+		meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL0, cntl[0]);
+		meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL3, cntl[1]);
 	}
 }
 
@@ -435,7 +448,7 @@ static bool meson_dw_hdmi_keep_link(struct meson_dw_hdmi *dw_hdmi,
 	static const unsigned int regs[] = {
 		HDMI_PHY_CNTL0, HDMI_PHY_CNTL3, HDMI_PHY_CNTL5,
 	};
-	unsigned int before[ARRAY_SIZE(regs)];
+	u32 expected[ARRAY_SIZE(regs)];
 	unsigned int val;
 	int i;
 
@@ -453,23 +466,60 @@ static bool meson_dw_hdmi_keep_link(struct meson_dw_hdmi *dw_hdmi,
 		return false;
 	}
 
-	/* Rewriting the same PHY settings does not disturb the link */
-	for (i = 0; i < ARRAY_SIZE(regs); i++)
-		regmap_read(dw_hdmi->phy, dw_hdmi->phy_base + regs[i], &before[i]);
-
-	meson_hdmi_phy_setup_mode(dw_hdmi, tmds_rate);
-
+	/* Compare with the settings for the mode, the PHY is not written */
+	meson_hdmi_sc2_phy_settings(tmds_rate, expected);
 	for (i = 0; i < ARRAY_SIZE(regs); i++) {
-		regmap_read(dw_hdmi->phy, dw_hdmi->phy_base + regs[i], &val);
-		if (val != before[i]) {
+		if (regmap_read(dw_hdmi->phy, dw_hdmi->phy_base + regs[i], &val))
+			return false;
+		if (val != expected[i]) {
 			dev_info(dw_hdmi->dev,
-				 "Boot PHY setting %#x: %08x -> %08x, PHY reset\n",
-				 regs[i], before[i], val);
+				 "Boot PHY setting %#x: %08x instead of %08x, PHY reset\n",
+				 regs[i], val, expected[i]);
 			return false;
 		}
 	}
 
 	dw_hdmi->keep_window = true;
+
+	return true;
+}
+
+/*
+ * First controller setup after a boot with the boot logo: when the encoder
+ * kept the boot mode, the PHY can be kept too (see meson_dw_hdmi_keep_link())
+ * and the controller already sends this mode the way the setup would
+ * program it, let dw-hdmi adopt the running link without programming its
+ * video path, InfoFrames and audio, like the vendor kernel does. This is
+ * limited to what the bootloader is known to send: 1920x1080 at 60 or
+ * 59.94 Hz (VIC 16) in 10-bit YCbCr 4:4:4, without scrambling.
+ */
+static bool meson_dw_hdmi_adopt_boot(struct dw_hdmi *hdmi, void *data,
+				     u8 vic, u32 format)
+{
+	struct meson_dw_hdmi *dw_hdmi = data;
+	unsigned int avi, depth, clkdis;
+
+	if (!dw_hdmi->boot_link || !dw_hdmi->priv->venc.boot_kept)
+		return false;
+
+	avi = dw_hdmi->data->dwc_read(dw_hdmi, DWC_FC_AVICONF0);
+	depth = dw_hdmi->data->dwc_read(dw_hdmi, DWC_VP_PR_CD) >> 4;
+	clkdis = dw_hdmi->data->dwc_read(dw_hdmi, DWC_MC_CLKDIS);
+
+	if (vic != 16 || format != MEDIA_BUS_FMT_YUV10_1X30 ||
+	    dw_hdmi->data->dwc_read(dw_hdmi, DWC_FC_AVIVID) != vic ||
+	    depth != 5 || (avi & 0x3) != 2 ||
+	    !(dw_hdmi->data->dwc_read(dw_hdmi, DWC_FC_INVIDCONF) & DWC_FC_INVIDCONF_HDMI) ||
+	    (dw_hdmi->data->dwc_read(dw_hdmi, DWC_FC_SCRAMBLER_CTRL) & BIT(0)) ||
+	    (clkdis & (DWC_MC_CLKDIS_PIXELCLK | DWC_MC_CLKDIS_TMDSCLK)))
+		return false;
+
+	if (!meson_dw_hdmi_keep_link(dw_hdmi, dw_hdmi_get_tmds_char_rate(hdmi) / 1000))
+		return false;
+
+	/* Nothing is reset or gated: no filter window */
+	dw_hdmi->keep_window = false;
+	dev_info(dw_hdmi->dev, "Adopting the HDMI link of the bootloader\n");
 
 	return true;
 }
@@ -604,6 +654,7 @@ static void dw_hdmi_setup_hpd(struct dw_hdmi *hdmi,
 }
 
 static const struct dw_hdmi_phy_ops meson_dw_hdmi_phy_ops = {
+	.adopt_boot = meson_dw_hdmi_adopt_boot,
 	.init = dw_hdmi_phy_init,
 	.disable = dw_hdmi_phy_disable,
 	.read_hpd = dw_hdmi_read_hpd,
@@ -1099,6 +1150,7 @@ static int meson_dw_hdmi_bind(struct device *dev, struct device *master,
 	dw_plat_data->ycbcr_420_allowed = true;
 	dw_plat_data->disable_cec = true;
 	dw_plat_data->output_port = 1;
+	dw_plat_data->boot_link = meson_dw_hdmi->boot_link;
 
 	if (dw_hdmi_is_compatible(meson_dw_hdmi, "amlogic,meson-gxl-dw-hdmi") ||
 	    dw_hdmi_is_compatible(meson_dw_hdmi, "amlogic,meson-gxm-dw-hdmi") ||
