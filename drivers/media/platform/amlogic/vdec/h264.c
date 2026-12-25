@@ -1972,6 +1972,26 @@ static void h264_get_slice_params(struct aml_h264_ctx *h264_ctx)
 	curr_slice->frame_num = h264_ctx->ctrl_ref.decode->frame_num;
 }
 
+/*
+ * Take the parameters the microcode dumped from its local memory: 0x400
+ * halfwords, in 64-bit groups with the halfwords in reverse order.  The dump
+ * buffer is cacheable, so the reads are cached loads and not a thousand
+ * uncached ones; it goes back to the device for the next dump afterwards.
+ */
+static void h264_read_lmem(struct aml_vdec_hw *hw, struct aml_h264_ctx *h264_ctx)
+{
+	const unsigned short *p = h264_ctx->lmem_addr;
+	int i, ii;
+
+	dma_sync_single_for_cpu(hw->dev, h264_ctx->lmem_phy_addr,
+				LMEM_DUMP_SIZE, DMA_FROM_DEVICE);
+	for (i = 0; i < 0x400; i += 4)
+		for (ii = 0; ii < 4; ii++)
+			h264_ctx->dpb_param.l.data[i + ii] = p[i + 3 - ii];
+	dma_sync_single_for_device(hw->dev, h264_ctx->lmem_phy_addr,
+				   LMEM_DUMP_SIZE, DMA_FROM_DEVICE);
+}
+
 static irqreturn_t h264_isr(int irq, void *priv)
 {
 	struct aml_vdec_dev *dev = (struct aml_vdec_dev *)priv;
@@ -1993,13 +2013,10 @@ static irqreturn_t h264_threaded_isr_func(int irq, void *priv)
 	struct aml_h264_ctx *h264_ctx = (struct aml_h264_ctx *)dev->dec_hw->curr_ctx;
 	struct aml_vdec_ctx *ctx;
 	struct aml_vdec_hw *hw = dev->dec_hw;
-	unsigned short *p;
-	int i, ii;
 
 	if (!h264_ctx)
 		return IRQ_HANDLED;
 	ctx = h264_ctx->v4l2_ctx;
-	p = (unsigned short *)h264_ctx->lmem_addr;
 
 	regmap_read(hw->map[DOS_BUS], DPB_STATUS_REG, &dec_status);
 	h264_ctx->dec_status = dec_status;
@@ -2013,9 +2030,7 @@ static irqreturn_t h264_threaded_isr_func(int irq, void *priv)
 
 	switch (dec_status) {
 	case H264_SLICE_HEADER_DONE:
-		for (i = 0; i < 0x400; i += 4)
-			for (ii = 0; ii < 4; ii++)
-				h264_ctx->dpb_param.l.data[i + ii] = p[i + 3 - ii];
+		h264_read_lmem(hw, h264_ctx);
 		save_reg_status(h264_ctx);
 		h264_get_slice_params(h264_ctx);
 		if (h264_ctx->mslice.first_mb_in_slice != 0)
@@ -2060,9 +2075,7 @@ static irqreturn_t h264_threaded_isr_func(int irq, void *priv)
 		 * same work as the slice-header path, acknowledged with
 		 * CONFIG_DONE instead of a decode action.
 		 */
-		for (i = 0; i < 0x400; i += 4)
-			for (ii = 0; ii < 4; ii++)
-				h264_ctx->dpb_param.l.data[i + ii] = p[i + 3 - ii];
+		h264_read_lmem(hw, h264_ctx);
 		save_reg_status(h264_ctx);
 		h264_get_slice_params(h264_ctx);
 		h264_config_decode_spec(hw, ctx);
@@ -2267,13 +2280,16 @@ int aml_h264_init(void *priv)
 	dec_hw->hw_ops.irq_handler = h264_isr;
 	dec_hw->hw_ops.irq_threaded_func = h264_threaded_isr_func;
 
-	h264_ctx->lmem_addr = dma_alloc_coherent(dec_hw->dev, LMEM_DUMP_SIZE,
-						 &h264_ctx->lmem_phy_addr,
-						 GFP_KERNEL);
+	/* Only ever read by the CPU, and read in full on every interrupt. */
+	h264_ctx->lmem_addr = dma_alloc_noncoherent(dec_hw->dev, LMEM_DUMP_SIZE,
+						    &h264_ctx->lmem_phy_addr,
+						    DMA_FROM_DEVICE, GFP_KERNEL);
 	if (!h264_ctx->lmem_addr) {
 		ret = -ENOMEM;
 		goto err_alloc_lmem;
 	}
+	dma_sync_single_for_device(dec_hw->dev, h264_ctx->lmem_phy_addr,
+				   LMEM_DUMP_SIZE, DMA_FROM_DEVICE);
 
 	h264_ctx->cma_alloc_vaddr =
 	    dma_alloc_coherent(dec_hw->dev, V_BUF_ADDR_OFFSET,
@@ -2298,8 +2314,8 @@ int aml_h264_init(void *priv)
 	return 0;
 
 err_alloc_workspace:
-	dma_free_coherent(dec_hw->dev, LMEM_DUMP_SIZE,
-			  h264_ctx->lmem_addr, h264_ctx->lmem_phy_addr);
+	dma_free_noncoherent(dec_hw->dev, LMEM_DUMP_SIZE, h264_ctx->lmem_addr,
+			     h264_ctx->lmem_phy_addr, DMA_FROM_DEVICE);
 err_alloc_lmem:
 	kfree(h264_ctx);
 
@@ -2344,8 +2360,9 @@ void aml_h264_exit(void *priv)
 	}
 
 	if (h264_ctx->lmem_addr)
-		dma_free_coherent(dec_hw->dev, LMEM_DUMP_SIZE,
-				  h264_ctx->lmem_addr, h264_ctx->lmem_phy_addr);
+		dma_free_noncoherent(dec_hw->dev, LMEM_DUMP_SIZE,
+				     h264_ctx->lmem_addr,
+				     h264_ctx->lmem_phy_addr, DMA_FROM_DEVICE);
 
 	if (h264_ctx->cma_alloc_vaddr)
 		dma_free_coherent(dec_hw->dev, V_BUF_ADDR_OFFSET,
