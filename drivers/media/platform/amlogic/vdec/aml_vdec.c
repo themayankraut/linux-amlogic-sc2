@@ -355,9 +355,8 @@ static int m2mops_vdec_job_ready(void *m2m_priv)
 	return !READ_ONCE(ctx->jpeg_src_change);
 }
 
-static void m2mops_vdec_device_run(void *m2m_priv)
+static void aml_vdec_run_job(struct aml_vdec_ctx *ctx)
 {
-	struct aml_vdec_ctx *ctx = m2m_priv;
 	struct aml_vdec_dev *dev = ctx->dev;
 	struct vb2_v4l2_buffer *src_buf, *dst_buf;
 	struct media_request *src_req;
@@ -449,6 +448,33 @@ err_cancel_job:
 	}
 	v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx,
 					 VB2_BUF_STATE_ERROR);
+}
+
+void aml_vdec_run_work(struct work_struct *work)
+{
+	struct aml_vdec_dev *dev = container_of(work, struct aml_vdec_dev,
+						run_work);
+
+	aml_vdec_run_job(READ_ONCE(dev->run_ctx));
+}
+
+/*
+ * v4l2-mem2mem calls this from the ioctl that made a job ready - the
+ * client's MEDIA_REQUEST_IOC_QUEUE or QBUF - whenever the device is idle,
+ * and a job waits for the hardware to finish the picture.  Run there, it
+ * held the client in that ioctl for the whole decode, so the client could
+ * not parse, queue or hand on pictures meanwhile and every picture cost the
+ * decode time plus all of the client's own work.  Hand the job to the
+ * driver's ordered workqueue instead: jobs still run one at a time and in
+ * order, and the next one starts as soon as the previous has finished.
+ */
+static void m2mops_vdec_device_run(void *m2m_priv)
+{
+	struct aml_vdec_ctx *ctx = m2m_priv;
+	struct aml_vdec_dev *dev = ctx->dev;
+
+	WRITE_ONCE(dev->run_ctx, ctx);
+	queue_work(dev->run_wq, &dev->run_work);
 }
 
 const struct v4l2_m2m_ops aml_vdec_m2m_ops = {
@@ -1248,6 +1274,12 @@ static void vb2ops_vdec_stop_streaming(struct vb2_queue *q)
 	struct aml_vdec_ctx *ctx = vb2_get_drv_priv(q);
 	struct vb2_v4l2_buffer *src_buf = NULL, *dst_buf = NULL;
 	bool jpeg = aml_vdec_is_jpeg(ctx);
+
+	/*
+	 * v4l2-mem2mem waited for the job to finish, but the job may still be
+	 * stopping the core and completing its request on the workqueue.
+	 */
+	flush_work(&ctx->dev->run_work);
 
 	/*
 	 * A JPEG client restarts the CAPTURE queue on a source change while

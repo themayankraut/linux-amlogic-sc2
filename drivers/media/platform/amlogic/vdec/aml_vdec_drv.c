@@ -75,6 +75,8 @@ static int fops_vcodec_release(struct file *file)
 	mutex_lock(&dec_dev->dev_mutex);
 	v4l2_ctrl_handler_free(&ctx->ctrl_handler);
 	v4l2_m2m_ctx_release(ctx->m2m_ctx);
+	/* the last job of the context may still be ending on the workqueue */
+	flush_work(&dec_dev->run_work);
 	v4l2_fh_del(&ctx->fh, file);
 	v4l2_fh_exit(&ctx->fh);
 	kfree(ctx);
@@ -149,11 +151,18 @@ static int aml_vdec_drv_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_hw_init;
 
+	dev->run_wq = alloc_ordered_workqueue("aml-vdec", WQ_HIGHPRI);
+	if (!dev->run_wq) {
+		ret = -ENOMEM;
+		goto err_hw_init;
+	}
+	INIT_WORK(&dev->run_work, aml_vdec_run_work);
+
 	dev->m2m_dev_dec = v4l2_m2m_init(&aml_vdec_m2m_ops);
 	if (IS_ERR(dev->m2m_dev_dec)) {
 		v4l2_err(&dev->v4l2_dev, "Failed to init mem2mem dec device\n");
 		ret = PTR_ERR((__force void *)dev->m2m_dev_dec);
-		goto err_hw_init;
+		goto err_m2m_init;
 	}
 
 	ret = video_register_device(vfd_dec, VFL_TYPE_VIDEO, -1);
@@ -189,6 +198,8 @@ error_m2m_mc_register:
 	media_device_cleanup(&dev->mdev);
 err_vid_dev_register:
 	v4l2_m2m_release(dev->m2m_dev_dec);
+err_m2m_init:
+	destroy_workqueue(dev->run_wq);
 err_hw_init:
 	dev->dec_hw = NULL;
 err_dec_mem_init:
@@ -213,6 +224,7 @@ static void aml_vdec_drv_remove(struct platform_device *pdev)
 		v4l2_m2m_release(dev->m2m_dev_dec);
 	if (dev->vfd)
 		video_unregister_device(dev->vfd);
+	destroy_workqueue(dev->run_wq);
 	if (dev->dec_hw) {
 		dev->pvdec_data->destroy_hw_resource(dev);
 		dev->dec_hw = NULL;

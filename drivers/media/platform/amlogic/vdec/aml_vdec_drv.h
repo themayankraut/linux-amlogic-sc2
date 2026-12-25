@@ -112,6 +112,15 @@ struct aml_vdec_dev {
 	/* video_device lock: serialises ioctls, open and release */
 	struct mutex dev_mutex;
 	struct file *filp;
+
+	/*
+	 * The decoding jobs run here, one at a time, and not in whatever
+	 * context v4l2-mem2mem calls device_run() from: a job waits for the
+	 * hardware to finish.  run_ctx is the context of the queued job.
+	 */
+	struct workqueue_struct *run_wq;
+	struct work_struct run_work;
+	struct aml_vdec_ctx *run_ctx;
 };
 
 /**
