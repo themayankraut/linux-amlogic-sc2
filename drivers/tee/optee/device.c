@@ -38,6 +38,11 @@ static int get_devices(struct tee_context *ctx, u32 session,
 	param[0].u.memref.shm_offs = 0;
 
 	ret = tee_client_invoke_func(ctx, &inv_arg, param);
+	/* Older device PTAs only implement PTA_CMD_GET_DEVICES. */
+	if (!ret && !device_shm && func == PTA_CMD_GET_DEVICES_SUPP &&
+	    inv_arg.ret == TEEC_ERROR_NOT_IMPLEMENTED)
+		return 0;
+
 	if ((ret < 0) || ((inv_arg.ret != TEEC_SUCCESS) &&
 			  (inv_arg.ret != TEEC_ERROR_SHORT_BUFFER))) {
 		/*
