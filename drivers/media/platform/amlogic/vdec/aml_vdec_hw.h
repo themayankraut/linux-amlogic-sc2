@@ -152,6 +152,8 @@ struct aml_vdec_hw {
 	 * when the core was powered off since or when a job on it failed.
 	 */
 	int vdec_fw;
+	/* Count of the microcode loads into VDEC_1, to tell that one happened. */
+	u32 vdec_fw_loads;
 	/*
 	 * The HEVC core runs a swap build of the microcode, and the address
 	 * of its swap area that secure world wrote to HEVC_STREAM_SWAP_BUFFER2

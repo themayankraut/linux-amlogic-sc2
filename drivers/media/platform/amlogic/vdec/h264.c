@@ -279,6 +279,22 @@ struct aml_h264_ctx {
 	void *stage_vaddr;
 	dma_addr_t stage_paddr;
 	size_t stage_size;
+
+	/*
+	 * The rebuilt SPS and PPS go in band only when the microcode needs
+	 * them: send_ps for the job being set up, and what the last job that
+	 * completed had, to tell when they change.  Seeing them makes the
+	 * microcode stop for a configuration request, so sending them with
+	 * every picture costs an interrupt round trip and a copy of the
+	 * whole bitstream into the staging buffer per picture.
+	 */
+	bool send_ps;
+	bool ps_valid;
+	bool job_ok;
+	u32 ps_fw_loads;
+	struct v4l2_ctrl_h264_sps last_sps;
+	struct v4l2_ctrl_h264_pps last_pps;
+	struct v4l2_ctrl_h264_scaling_matrix last_scaling;
 };
 
 static inline int get_flag(u32 flag, u32 mask)
@@ -320,12 +336,13 @@ static struct h264_decode_buf_spec *find_spec_by_dpb_index(struct aml_h264_ctx
 }
 
 /*
- * Copy the buffer into the staging area behind freshly built SPS and PPS
- * NALs.  Returns the new payload size, or a negative error to fall back to
- * feeding the OUTPUT buffer as it stands.
+ * Copy the buffer into the staging area, behind freshly built SPS and PPS
+ * NALs when @headers is set.  Returns the new payload size, or a negative
+ * error to fall back to feeding the OUTPUT buffer as it stands.
  */
 static int h264_stage_with_headers(struct aml_h264_ctx *h264_ctx,
-				   struct vb2_buffer *vb, u32 payload_size)
+				   struct vb2_buffer *vb, u32 payload_size,
+				   bool headers)
 {
 	struct aml_vdec_ctx *ctx = h264_ctx->v4l2_ctx;
 	struct aml_vdec_hw *hw = vdec_get_hw(ctx->dev);
@@ -351,15 +368,18 @@ static int h264_stage_with_headers(struct aml_h264_ctx *h264_ctx,
 		h264_ctx->stage_size = want;
 	}
 
-	r = aml_h264_build_sps(h264_ctx->stage_vaddr, SZ_2K, ctrls->sps);
-	if (r < 0)
-		return r;
-	n = r;
-	r = aml_h264_build_pps(h264_ctx->stage_vaddr + n, SZ_2K, ctrls->pps,
-			       ctrls->scaling, ctrls->sps->chroma_format_idc);
-	if (r < 0)
-		return r;
-	n += r;
+	if (headers) {
+		r = aml_h264_build_sps(h264_ctx->stage_vaddr, SZ_2K, ctrls->sps);
+		if (r < 0)
+			return r;
+		n = r;
+		r = aml_h264_build_pps(h264_ctx->stage_vaddr + n, SZ_2K,
+				       ctrls->pps, ctrls->scaling,
+				       ctrls->sps->chroma_format_idc);
+		if (r < 0)
+			return r;
+		n += r;
+	}
 
 	if (n + payload_size + VLD_PADDING_SIZE > h264_ctx->stage_size)
 		return -ENOSPC;
@@ -369,6 +389,28 @@ static int h264_stage_with_headers(struct aml_h264_ctx *h264_ctx,
 	dev_dbg(hw->dev, "h264: payload %u + %d bytes of SPS/PPS\n",
 		payload_size, n);
 	return n + payload_size;
+}
+
+/*
+ * The stream FIFO is filled VLD_PADDING_SIZE past the payload, and that
+ * padding has to read as zeros.  Write it into the OUTPUT buffer behind the
+ * payload when the buffer has the room, so that the buffer can be handed to
+ * the FIFO as it is.  Only for MMAP buffers: those are allocated coherent
+ * (the OUTPUT queue offers no cache hints), so nothing needs flushing.
+ */
+static bool h264_pad_in_place(struct vb2_buffer *vb, u32 payload_size)
+{
+	void *v;
+
+	if (vb->memory != VB2_MEMORY_MMAP ||
+	    payload_size + VLD_PADDING_SIZE + VDEC_FIFO_ALIGN >
+	    vb2_plane_size(vb, 0))
+		return false;
+	v = vb2_plane_vaddr(vb, 0);
+	if (!v)
+		return false;
+	memset(v + payload_size, 0, VLD_PADDING_SIZE);
+	return true;
 }
 
 static int h264_prepare_input(struct aml_vdec_ctx *ctx)
@@ -390,10 +432,13 @@ static int h264_prepare_input(struct aml_vdec_ctx *ctx)
 	payload_size = vb2_get_plane_payload(vb, 0);
 	src_dma = vb2_dma_contig_plane_dma_addr(vb, 0);
 
-	n = h264_stage_with_headers(h264_ctx, vb, payload_size);
-	if (n > 0) {
-		src_dma = h264_ctx->stage_paddr;
-		payload_size = n;
+	if (h264_ctx->send_ps || !h264_pad_in_place(vb, payload_size)) {
+		n = h264_stage_with_headers(h264_ctx, vb, payload_size,
+					    h264_ctx->send_ps);
+		if (n > 0) {
+			src_dma = h264_ctx->stage_paddr;
+			payload_size = n;
+		}
 	}
 
 	regmap_write(hw->map[DOS_BUS], VLD_MEM_VIFIFO_CONTROL, 0);
@@ -2127,6 +2172,7 @@ static irqreturn_t h264_threaded_isr_func(int irq, void *priv)
 	case H264_DECODE_BUFEMPTY:
 		h264_release_decode_spec(hw, ctx);
 		h264_ctx->decode_pic_count++;
+		h264_ctx->job_ok = true;
 		ctx->int_cond = 1;
 		ctx->job_finished = true;
 		v4l2_m2m_buf_done_and_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx,
@@ -2392,11 +2438,49 @@ static void config_decode_mode(struct aml_vdec_ctx *ctx)
 	regmap_write(hw->map[DOS_BUS], INIT_FLAG_REG, 1);
 }
 
+/*
+ * Whether the microcode needs the parameter sets in band for this picture.
+ * With INIT_FLAG_REG set it takes them from the tables in the workspace,
+ * which h264_config_params() writes for every picture; the in-band copy is
+ * for the first picture, for a change, at every IDR picture as in a stream
+ * from a muxer, and whenever the microcode may have lost track: after a job
+ * that did not complete, after the microcode was loaded again, and after
+ * another context ran on the core.
+ */
+static bool h264_need_ps(struct aml_vdec_hw *hw, struct aml_h264_ctx *h264_ctx,
+			 bool other_ctx)
+{
+	const struct vdec_h264_stateless_ctrl_ref *c = &h264_ctx->ctrl_ref;
+
+	return other_ctx || !h264_ctx->ps_valid ||
+	       h264_ctx->ps_fw_loads != hw->vdec_fw_loads ||
+	       (c->decode->flags & V4L2_H264_DECODE_PARAM_FLAG_IDR_PIC) ||
+	       memcmp(&h264_ctx->last_sps, c->sps, sizeof(*c->sps)) ||
+	       memcmp(&h264_ctx->last_pps, c->pps, sizeof(*c->pps)) ||
+	       memcmp(&h264_ctx->last_scaling, c->scaling, sizeof(*c->scaling));
+}
+
+/* Remember what the microcode has seen, once a job has completed. */
+static void h264_ps_done(struct aml_vdec_hw *hw, struct aml_h264_ctx *h264_ctx,
+			 bool ok)
+{
+	const struct vdec_h264_stateless_ctrl_ref *c = &h264_ctx->ctrl_ref;
+
+	h264_ctx->ps_valid = ok;
+	if (!ok)
+		return;
+	h264_ctx->ps_fw_loads = hw->vdec_fw_loads;
+	h264_ctx->last_sps = *c->sps;
+	h264_ctx->last_pps = *c->pps;
+	h264_ctx->last_scaling = *c->scaling;
+}
+
 int aml_h264_dec_run(void *priv)
 {
 	struct aml_vdec_ctx *ctx = (struct aml_vdec_ctx *)priv;
 	struct aml_h264_ctx *h264_ctx = (struct aml_h264_ctx *)ctx->codec_priv;
 	struct aml_vdec_hw *dec_hw = vdec_get_hw(ctx->dev);
+	bool other_ctx = dec_hw->curr_ctx != h264_ctx;
 	int ret = -1;
 	int i;
 
@@ -2412,13 +2496,14 @@ int aml_h264_dec_run(void *priv)
 	}
 
 	h264_ctx->new_pic_flag = 1;
+	h264_ctx->job_ok = false;
+	h264_ctx->send_ps = h264_need_ps(dec_hw, h264_ctx, other_ctx);
 	h264_config_params(ctx);
 
-	if (h264_prepare_input(ctx) < 0)
+	if (h264_prepare_input(ctx) < 0 || alloc_colocate_cma(h264_ctx, ctx) < 0) {
+		h264_ps_done(dec_hw, h264_ctx, false);
 		return ret;
-
-	if (alloc_colocate_cma(h264_ctx, ctx) < 0)
-		return ret;
+	}
 
 	h264_restore_hw_ctx(ctx);
 
@@ -2481,6 +2566,7 @@ int aml_h264_dec_run(void *priv)
 		h264_release_decode_spec(dec_hw, ctx);
 		dev_err(&ctx->dev->plat_dev->dev, "dec inter fail\n");
 	}
+	h264_ps_done(dec_hw, h264_ctx, ret > 0 && h264_ctx->job_ok);
 
 	aml_stop_vdec_hw(dec_hw);
 	h264_ctx->init_flag = 0;

@@ -227,6 +227,7 @@ int load_firmware(struct aml_vdec_hw *hw, u32 type)
 		hw->vdec_fw = 0;
 	} else {
 		hw->vdec_fw = type + 1;
+		hw->vdec_fw_loads++;
 	}
 
 	return ret;
