@@ -2216,12 +2216,21 @@ EXPORT_SYMBOL_GPL(meson_venc_hdmi_boot_mode_matches);
 void meson_venc_hdmi_keep_boot_mode(struct meson_drm *priv,
 				    unsigned int ycrcb_map)
 {
+	u32 mux = readl_relaxed(priv->io_base + _REG(VPU_VIU_VENC_MUX_CTRL));
+	u32 setting = readl_relaxed(priv->io_base + _REG(VPU_HDMI_SETTING));
+
 	meson_venc_vrr_reset(priv, NULL, false);
 
-	meson_vpp_setup_mux(priv, MESON_VIU_VPP_MUX_ENCP);
-
-	writel_bits_relaxed(0x7 << 5, ycrcb_map,
-			    priv->io_base + _REG(VPU_HDMI_SETTING));
+	/*
+	 * Only write what differs: the VIU1 input of the mux, leaving its
+	 * other fields as the bootloader set them, and the data order.
+	 */
+	if ((mux & 0x3) != (MESON_VIU_VPP_MUX_ENCP & 0x3))
+		writel_bits_relaxed(0x3, MESON_VIU_VPP_MUX_ENCP & 0x3,
+				    priv->io_base + _REG(VPU_VIU_VENC_MUX_CTRL));
+	if ((setting & (0x7 << 5)) != ycrcb_map)
+		writel_bits_relaxed(0x7 << 5, ycrcb_map,
+				    priv->io_base + _REG(VPU_HDMI_SETTING));
 
 	priv->venc.hdmi_repeat = false;
 	priv->venc.venc_repeat = false;

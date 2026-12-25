@@ -711,13 +711,24 @@ static void meson_encoder_hdmi_atomic_enable(struct drm_bridge *bridge,
 		 * places (that inverts it twice).
 		 */
 		if (meson_encoder_hdmi_bus_fmt_bpc(encoder_hdmi->output_bus_fmt) == 10) {
-			writel_relaxed(fmt_ctrl,
-				       priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
-			writel_relaxed(hdmi_setting & ~sync_inv,
-				       priv->io_base + _REG(VPU_HDMI_SETTING));
-			writel_bits_relaxed(VPU_HDMI_DITH_SYNC_INV |
-					    VPU_HDMI_DITH_10_TO_8, sync_inv,
-					    priv->io_base + _REG(VPU_HDMI_DITH_CNTL));
+			void __iomem *fmt = priv->io_base + _REG(VPU_HDMI_FMT_CTRL);
+			void __iomem *dith = priv->io_base + _REG(VPU_HDMI_DITH_CNTL);
+			u32 dith_mask = VPU_HDMI_DITH_SYNC_INV | VPU_HDMI_DITH_10_TO_8;
+
+			/*
+			 * A kept link: keep the chroma downsampling of the
+			 * bootloader (bits 3:2, unused in 4:4:4) and only write
+			 * the registers that differ.
+			 */
+			if (keep)
+				fmt_ctrl |= readl_relaxed(fmt) & (0x3 << 2);
+			if (!keep || readl_relaxed(fmt) != fmt_ctrl)
+				writel_relaxed(fmt_ctrl, fmt);
+			if (!keep || (hdmi_setting & sync_inv))
+				writel_relaxed(hdmi_setting & ~sync_inv,
+					       priv->io_base + _REG(VPU_HDMI_SETTING));
+			if (!keep || (readl_relaxed(dith) & dith_mask) != sync_inv)
+				writel_bits_relaxed(dith_mask, sync_inv, dith);
 		} else {
 			writel_relaxed(fmt_ctrl | VPU_HDMI_FMT_ROUND_12_TO_10,
 				       priv->io_base + _REG(VPU_HDMI_FMT_CTRL));
