@@ -1227,6 +1227,74 @@ static const struct meson_clkc_data s4_pll_clkc_data = {
 	.init_count = ARRAY_SIZE(s4_pll_init_regs),
 };
 
+/*
+ * SC2 feeds its top GPU step from GP0 through the glitch-free Mali mux, which
+ * needs a running clock on both of its inputs to switch. Programmed while
+ * stopped and enabled only when the GPU first switches to it, GP0 may fail to
+ * lock, and the mux is then left without a clock. Start GP0 when its rate is
+ * set, as Amlogic's sequence does, and keep it running.
+ */
+static struct clk_regmap sc2_gp0_pll_dco = {
+	.data = &(struct meson_clk_pll_data){
+		.en = {
+			.reg_off = ANACTRL_GP0PLL_CTRL0,
+			.shift   = 28,
+			.width   = 1,
+		},
+		.m = {
+			.reg_off = ANACTRL_GP0PLL_CTRL0,
+			.shift   = 0,
+			.width   = 8,
+		},
+		.n = {
+			.reg_off = ANACTRL_GP0PLL_CTRL0,
+			.shift   = 10,
+			.width   = 5,
+		},
+		.l = {
+			.reg_off = ANACTRL_GP0PLL_CTRL0,
+			.shift   = 31,
+			.width   = 1,
+		},
+		.rst = {
+			.reg_off = ANACTRL_GP0PLL_CTRL0,
+			.shift   = 29,
+			.width   = 1,
+		},
+		.range = &s4_gp0_pll_mult_range,
+		.init_regs = s4_gp0_pll_init_regs,
+		.init_count = ARRAY_SIZE(s4_gp0_pll_init_regs),
+		.flags = CLK_MESON_PLL_KEEP_RUNNING,
+	},
+	.hw.init = &(struct clk_init_data){
+		.name = "gp0_pll_dco",
+		.ops = &meson_clk_pll_ops,
+		.parent_data = (const struct clk_parent_data []) {
+			{ .fw_name = "xtal", }
+		},
+		.num_parents = 1,
+	},
+};
+
+static struct clk_regmap sc2_gp0_pll = {
+	.data = &(struct clk_regmap_div_data){
+		.offset = ANACTRL_GP0PLL_CTRL0,
+		.shift = 16,
+		.width = 3,
+		.flags = (CLK_DIVIDER_POWER_OF_TWO |
+			  CLK_DIVIDER_ROUND_CLOSEST),
+	},
+	.hw.init = &(struct clk_init_data){
+		.name = "gp0_pll",
+		.ops = &clk_regmap_divider_ops,
+		.parent_hws = (const struct clk_hw *[]) {
+			&sc2_gp0_pll_dco.hw
+		},
+		.num_parents = 1,
+		.flags = CLK_SET_RATE_PARENT,
+	},
+};
+
 /* SC2: the S4 clocks plus the PCIe PLL */
 #define SC2_GP1_PLL_STEP0	3
 #define SC2_GP1_PLL_STEP1	4
@@ -1348,6 +1416,8 @@ static int s4_pll_clkc_probe(struct platform_device *pdev)
 	if (of_device_get_match_data(&pdev->dev) == &sc2_pll_clkc_data &&
 	    !sc2_pll_hw_clks[CLKID_PCIE_PLL]) {
 		memcpy(sc2_pll_hw_clks, s4_pll_hw_clks, sizeof(s4_pll_hw_clks));
+		sc2_pll_hw_clks[CLKID_GP0_PLL_DCO] = &sc2_gp0_pll_dco.hw;
+		sc2_pll_hw_clks[CLKID_GP0_PLL] = &sc2_gp0_pll.hw;
 		sc2_pll_hw_clks[CLKID_PCIE_PLL_DCO] = &sc2_pcie_pll_dco.hw;
 		sc2_pll_hw_clks[CLKID_PCIE_PLL_DCO_DIV2] = &sc2_pcie_pll_dco_div2.hw;
 		sc2_pll_hw_clks[CLKID_PCIE_PLL_OD] = &sc2_pcie_pll_od.hw;
