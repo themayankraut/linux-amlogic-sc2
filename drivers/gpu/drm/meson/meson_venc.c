@@ -2140,14 +2140,16 @@ static bool meson_venc_hdmi_timing_is(const struct meson_venc_hdmi_timing *t,
 
 /*
  * Check if @mode has the timing (not the clock) of the mode the bootloader
- * left running, to offer that mode first (see meson_encoder_hdmi.c).
+ * left running, to offer that mode first (see meson_encoder_hdmi.c): until
+ * the first modeset, and while that modeset kept the boot link (ENCP then
+ * still runs the bootloader timing).
  */
 bool meson_venc_hdmi_boot_timing_matches(struct meson_drm *priv,
 					 const struct drm_display_mode *mode)
 {
 	struct meson_venc_hdmi_timing t;
 
-	return priv->venc.boot_active &&
+	return (priv->venc.boot_active || priv->venc.boot_kept) &&
 	       meson_venc_hdmi_read_timing(priv, &t) &&
 	       meson_venc_hdmi_timing_is(&t, mode);
 }

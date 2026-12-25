@@ -252,6 +252,11 @@ static void meson_encoder_hdmi_update_vrr_capable(struct meson_encoder_hdmi *enc
  * the preferred mode) sets it and the link can be kept. The bootloader may
  * run the 1000/1001 rate of a CEA mode (frac_rate_policy) that the EDID
  * only lists at the integer rate: add that variant then, if valid.
+ *
+ * Keep offering it while the first modeset kept the boot link: a client
+ * that probes the connector again, like the fbdev client on a hotplug
+ * event, would otherwise take the EDID's preferred mode and replace the
+ * running boot mode with a full modeset.
  */
 static void meson_encoder_hdmi_prefer_boot_mode(struct meson_encoder_hdmi *encoder_hdmi,
 						struct drm_connector *connector)
@@ -260,7 +265,7 @@ static void meson_encoder_hdmi_prefer_boot_mode(struct meson_encoder_hdmi *encod
 	unsigned int clock = priv->venc.boot_clock;
 	struct drm_display_mode *mode, *boot = NULL, *alt = NULL;
 
-	if (!priv->venc.boot_active || !clock ||
+	if (!(priv->venc.boot_active || priv->venc.boot_kept) || !clock ||
 	    connector->cmdline_mode.specified)
 		return;
 
@@ -300,8 +305,9 @@ static void meson_encoder_hdmi_prefer_boot_mode(struct meson_encoder_hdmi *encod
 	boot->type |= DRM_MODE_TYPE_PREFERRED;
 	list_move(&boot->head, &connector->modes);
 
-	dev_info(priv->dev, "Preferring the boot mode " DRM_MODE_FMT "\n",
-		 DRM_MODE_ARG(boot));
+	if (priv->venc.boot_active)
+		dev_info(priv->dev, "Preferring the boot mode " DRM_MODE_FMT "\n",
+			 DRM_MODE_ARG(boot));
 }
 
 static int meson_encoder_hdmi_fill_modes(struct drm_connector *connector,

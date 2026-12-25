@@ -619,6 +619,8 @@ static void dw_hdmi_phy_disable(struct dw_hdmi *hdmi,
 
 	dw_hdmi->boot_link = false;
 	dw_hdmi->keep_window = false;
+	/* The boot link is gone: stop offering its mode first */
+	dw_hdmi->priv->venc.boot_kept = false;
 
 	/* Fallback to init mode */
 	meson_dw_hdmi_phy_write(dw_hdmi, HDMI_PHY_CNTL1, dw_hdmi->data->cntl1_init);
