@@ -294,7 +294,12 @@
 
 &usb {
 	status = "okay";
-	dr_mode = "peripheral";
+	/*
+	 * Both ports are type-A and the OTG port (usb2_phy1, not the blue
+	 * USB 3 port) has no ID pin: start it as a host and let userspace
+	 * route it to the DWC2 gadget through the role switch.
+	 */
+	dr_mode = "host";
 	phys = <&usb2_phy0>, <&usb2_phy1>, <&usb3_pcie_phy PHY_TYPE_USB3>;
 	phy-names = "usb2-phy0", "usb2-phy1", "usb3-phy0";
 };
