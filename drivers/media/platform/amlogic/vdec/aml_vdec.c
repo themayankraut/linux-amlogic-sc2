@@ -398,12 +398,18 @@ static void m2mops_vdec_device_run(void *m2m_priv)
 	if (load_firmware(dev->dec_hw, ctx->curr_dec_type) < 0)
 		goto err_cancel_job;
 
+	/*
+	 * Before the job starts: the codecs finish it from their interrupt
+	 * handlers, and once the buffers are done the client may dequeue
+	 * the CAPTURE buffer, and requeue and refill the OUTPUT one, before
+	 * run() has returned here.  MJPEG copies it itself.
+	 */
+	if (ctx->curr_dec_type != CODEC_TYPE_MJPEG)
+		v4l2_m2m_buf_copy_metadata(src_buf, dst_buf);
+
 	ctx->job_finished = false;
 	ret = ctx->codec_ops->run(ctx);
 
-	/* MJPEG copies it itself, before the buffers go back */
-	if (ctx->curr_dec_type != CODEC_TYPE_MJPEG)
-		v4l2_m2m_buf_copy_metadata(src_buf, dst_buf);
 	/*
 	 * AV1 completes the request itself, in its interrupt handler, before
 	 * the buffer is done - by the time run() returns here the job has
