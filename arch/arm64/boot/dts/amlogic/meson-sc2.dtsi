@@ -190,8 +190,8 @@
 			opp-hz = /bits/ 64 <666666656>;
 		};
 
-		opp-799999987 {
-			opp-hz = /bits/ 64 <799999987>;
+		opp-799999988 {
+			opp-hz = /bits/ 64 <799999988>;
 		};
 
 		/* from GP0, set to 846 MHz for the GPU below */
