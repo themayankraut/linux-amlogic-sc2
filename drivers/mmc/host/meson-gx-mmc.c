@@ -6,6 +6,9 @@
  * Author: Kevin Hilman <khilman@baylibre.com>
  */
 #include <linux/kernel.h>
+#include <linux/bitmap.h>
+#include <linux/crc32.h>
+#include <linux/debugfs.h>
 #include <linux/log2.h>
 #include <linux/module.h>
 #include <linux/init.h>
@@ -16,8 +19,12 @@
 #include <linux/platform_device.h>
 #include <linux/ioport.h>
 #include <linux/dma-mapping.h>
+#include <linux/scatterlist.h>
+#include <linux/seq_file.h>
+#include <linux/slab.h>
 #include <linux/workqueue.h>
 #include <linux/mmc/card.h>
+#include <linux/mmc/core.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/mmc.h>
 #include <linux/mmc/sdio.h>
@@ -64,6 +71,7 @@
 
 #define SD_EMMC_DELAY1 0x4
 #define SD_EMMC_DELAY2 0x8
+#define   DELAY2_CMD_MASK GENMASK(29, 24)
 #define SD_EMMC_V3_ADJUST 0xc
 
 #define SD_EMMC_CALOUT 0x10
@@ -146,6 +154,23 @@
  */
 #define SD_EMMC_SW_TIMEOUT_MARGIN 1000 /* in ms, on top of the hardware one */
 
+/*
+ * HS400 timing, done like the Amlogic driver at every card init: the eight
+ * data lines get a fixed delay, then the command line delay and the data
+ * strobe shift are swept over their 64 steps and set to the middle of the
+ * longest passing range.
+ */
+#define HS400_STEPS 64
+#define HS400_LINE_DELAY 12
+#define HS400_CMD_TRIES 100	/* CMD13 per command delay step */
+#define HS400_CMD_WIN_READS 50	/* window that is checked again with reads */
+#define HS400_DS_STOP 14	/* stop after this many good strobe steps */
+#define HS400_MIN_WINDOW 6
+#define HS400_CHECK_LOOPS 4
+#define HS400_READ_TIMEOUT_MS 100
+#define HS400_BUF_BLOCKS 256
+#define HS400_MAX_REGIONS 11
+
 #define MUX_CLK_NUM_PARENTS 2
 
 struct meson_mmc_data {
@@ -154,16 +179,22 @@ struct meson_mmc_data {
 	unsigned int always_on;
 	unsigned int adjust;
 	unsigned int irq_sdio_sleep;
-	/*
-	 * HS400: source rate for clkin0 and the line/strobe timing, as left
-	 * by the Amlogic driver after its HS400 tuning on SC2.
-	 */
+	/* HS400: source rate for clkin0 and the tx delay, from the Amlogic driver */
 	bool hs400;
 	unsigned long hs400_src_rate;
 	u32 hs400_tx_delay;
-	u32 hs400_delay1;
-	u32 hs400_delay2;
-	u32 hs400_ds_shift;
+};
+
+/* Area read in HS200 before the HS400 switch and compared in HS400 */
+struct meson_hs400_region {
+	u32 blk;
+	u32 blocks;
+	u32 crc;
+};
+
+struct meson_hs400_win {
+	int start;
+	int size;
 };
 
 struct sd_emmc_desc {
@@ -184,7 +215,6 @@ struct meson_host {
 	struct clk *mmc_clk;
 	struct clk *clkin0;
 	unsigned long clkin0_rate;
-	bool hs400_regs;
 	unsigned long req_rate;
 	bool ddr;
 
@@ -209,6 +239,26 @@ struct meson_host {
 	/* software request timeout */
 	struct delayed_work req_timeout;
 	unsigned long req_deadline;
+
+	/* HS400 */
+	bool hs400_regs;
+	bool hs400_planned;	/* the core is heading for HS400 */
+	bool hs400_ref_ok;	/* hs400_ref[] read in HS200 */
+	bool hs400_tuning;	/* errors are expected */
+	bool hs400_stuck;	/* software timeout while tuning */
+	bool hs400_off;		/* HS400 given up for this boot */
+	bool hs400_blockaddr;
+	u32 hs400_delay1;
+	u32 hs400_delay2;
+	u32 hs400_ds;
+	struct meson_hs400_win hs400_cmd_win;
+	struct meson_hs400_win hs400_ds_win;
+	unsigned int hs400_tunes;
+	const char *hs400_off_reason;
+	int hs400_off_err;
+	u8 *hs400_buf;
+	unsigned int hs400_nregions;
+	struct meson_hs400_region hs400_ref[HS400_MAX_REGIONS];
 };
 
 #define CMD_CFG_LENGTH_MASK GENMASK(8, 0)
@@ -664,6 +714,25 @@ static void meson_mmc_hs400_src(struct meson_host *host, bool on)
 	host->req_rate = 0;
 }
 
+/* The same delay on @n consecutive 6-bit line delay fields */
+static u32 meson_mmc_hs400_lines(u32 delay, unsigned int n)
+{
+	u32 val = 0;
+
+	while (n--)
+		val |= delay << (6 * n);
+
+	return val;
+}
+
+static void meson_mmc_hs400_timing(struct meson_host *host)
+{
+	writel(host->hs400_delay1, host->regs + SD_EMMC_DELAY1);
+	writel(host->hs400_delay2, host->regs + SD_EMMC_DELAY2);
+	writel(INTF3_SD_INTF3 | FIELD_PREP(INTF3_DS_SHT_M_MASK, host->hs400_ds),
+	       host->regs + SD_EMMC_INTF3);
+}
+
 static void meson_mmc_hs400_regs(struct meson_host *host, bool on)
 {
 	const struct meson_mmc_data *data = host->data;
@@ -681,11 +750,7 @@ static void meson_mmc_hs400_regs(struct meson_host *host, bool on)
 		clk |= FIELD_PREP(CLK_V3_TX_DELAY_MASK, data->hs400_tx_delay);
 		writel(clk, host->regs + SD_EMMC_CLOCK);
 		writel(0, host->regs + data->adjust);
-		writel(data->hs400_delay1, host->regs + SD_EMMC_DELAY1);
-		writel(data->hs400_delay2, host->regs + SD_EMMC_DELAY2);
-		writel(INTF3_SD_INTF3 |
-		       FIELD_PREP(INTF3_DS_SHT_M_MASK, data->hs400_ds_shift),
-		       host->regs + SD_EMMC_INTF3);
+		meson_mmc_hs400_timing(host);
 		writel(irq_en | IRQ_CFG_CMD_SETUP, host->regs + SD_EMMC_IRQ_EN);
 	} else {
 		writel(irq_en & ~IRQ_CFG_CMD_SETUP, host->regs + SD_EMMC_IRQ_EN);
@@ -700,35 +765,538 @@ static void meson_mmc_hs400_regs(struct meson_host *host, bool on)
 }
 
 /*
- * Check the HS400 command and data paths right after the switch. On any
- * error, stop offering HS400: the core fails this card init, and its next
- * attempt brings the card up in HS200.
+ * Areas read in HS200 right before the HS400 switch, and again in HS400.
+ * Reading never changes the card.
  */
-static int meson_mmc_hs400_check(struct mmc_host *mmc, struct mmc_card *card)
+static const struct {
+	u32 blk;
+	u32 blocks;
+} meson_hs400_areas[HS400_MAX_REGIONS] = {
+	/* The first MiB: the boot loader on Amlogic devices */
+	{ 0, 256 }, { 256, 256 }, { 512, 256 }, { 768, 256 },
+	{ 1024, 256 }, { 1280, 256 }, { 1536, 256 }, { 1792, 256 },
+	/* Where the Amlogic driver reads its strobe test patterns */
+	{ 79872, 40 }, { 88064, 80 }, { 86016, 40 },
+};
+
+#define HS400_FIRST_STROBE_AREA 8
+
+static int meson_mmc_hs400_cmd13(struct mmc_host *mmc, u32 rca)
 {
-	struct meson_host *host = mmc_priv(mmc);
-	u8 *ext_csd;
-	u32 status;
-	int i, err = 0;
+	struct mmc_command cmd = {
+		.opcode = MMC_SEND_STATUS,
+		.arg = rca << 16,
+		.flags = MMC_RSP_R1 | MMC_CMD_AC,
+	};
+	int err;
 
-	for (i = 0; i < 10 && !err; i++)
-		err = mmc_send_status(card, &status);
+	err = mmc_wait_for_cmd(mmc, &cmd, 0);
+	if (err)
+		return err;
 
-	for (i = 0; i < 4 && !err; i++) {
-		err = mmc_get_ext_csd(card, &ext_csd);
-		if (!err)
-			kfree(ext_csd);
+	return R1_CURRENT_STATE(cmd.resp[0]) == R1_STATE_TRAN ? 0 : -EIO;
+}
+
+/* After a failed read: end the transfer, wait for the transfer state */
+static int meson_mmc_hs400_recover(struct mmc_host *mmc, u32 rca)
+{
+	struct mmc_command stop = {
+		.opcode = MMC_STOP_TRANSMISSION,
+		.flags = MMC_RSP_R1B | MMC_CMD_AC,
+	};
+	int i;
+
+	mmc_wait_for_cmd(mmc, &stop, 0);
+
+	for (i = 0; i < 10; i++) {
+		if (!meson_mmc_hs400_cmd13(mmc, rca))
+			return 0;
+		usleep_range(1000, 2000);
 	}
 
+	return -EIO;
+}
+
+/* Read @blocks blocks at @blk into hs400_buf, without retries */
+static int meson_mmc_hs400_read(struct mmc_host *mmc, u32 opcode, u32 blk,
+				u32 blocks, u32 *crc)
+{
+	struct meson_host *host = mmc_priv(mmc);
+	unsigned int len = blocks * 512;
+	struct mmc_request mrq = {};
+	struct mmc_command cmd = {};
+	struct mmc_command stop = {};
+	struct mmc_data data = {};
+	struct scatterlist sg;
+	int err;
+
+	cmd.opcode = opcode;
+	if (opcode != MMC_SEND_EXT_CSD)
+		cmd.arg = host->hs400_blockaddr ? blk : blk << 9;
+	cmd.flags = MMC_RSP_R1 | MMC_CMD_ADTC;
+
+	data.blksz = 512;
+	data.blocks = blocks;
+	data.flags = MMC_DATA_READ;
+	data.timeout_ns = HS400_READ_TIMEOUT_MS * NSEC_PER_MSEC;
+	data.sg = &sg;
+	data.sg_len = 1;
+
+	/* Data from an earlier read must not pass for this one */
+	memset(host->hs400_buf, 0x5a, len);
+	sg_init_one(&sg, host->hs400_buf, len);
+
+	mrq.cmd = &cmd;
+	mrq.data = &data;
+	if (opcode == MMC_READ_MULTIPLE_BLOCK) {
+		stop.opcode = MMC_STOP_TRANSMISSION;
+		stop.flags = MMC_RSP_R1B | MMC_CMD_AC;
+		mrq.stop = &stop;
+	}
+
+	mmc_wait_for_req(mmc, &mrq);
+
+	err = cmd.error ?: data.error ?: stop.error;
+	if (!err && data.bytes_xfered != len)
+		err = -EIO;
+	if (!err && crc)
+		*crc = crc32_le(~0, host->hs400_buf, len);
+
+	return err;
+}
+
+static int meson_mmc_hs400_read_area(struct mmc_host *mmc, unsigned int i,
+				     u32 *crc)
+{
+	struct meson_host *host = mmc_priv(mmc);
+
+	return meson_mmc_hs400_read(mmc, MMC_READ_MULTIPLE_BLOCK,
+				    host->hs400_ref[i].blk,
+				    host->hs400_ref[i].blocks, crc);
+}
+
+/*
+ * In HS200, right after its tuning: read the check areas twice, keep their
+ * CRCs. The EXT_CSD tells the capacity and the addressing mode, as in
+ * mmc_decode_ext_csd(); the card is not known to the host yet.
+ */
+static int meson_mmc_hs400_reference(struct mmc_host *mmc)
+{
+	struct meson_host *host = mmc_priv(mmc);
+	unsigned int i, n = 0;
+	int err, pass;
+	u32 sectors, crc;
+	u8 *ext_csd;
+
+	err = meson_mmc_hs400_read(mmc, MMC_SEND_EXT_CSD, 0, 1, NULL);
+	if (err)
+		return err;
+
+	ext_csd = host->hs400_buf;
+	sectors = ext_csd[EXT_CSD_SEC_CNT + 0] << 0 |
+		  ext_csd[EXT_CSD_SEC_CNT + 1] << 8 |
+		  ext_csd[EXT_CSD_SEC_CNT + 2] << 16 |
+		  ext_csd[EXT_CSD_SEC_CNT + 3] << 24;
+	host->hs400_blockaddr = sectors > (2u * 1024 * 1024 * 1024) / 512;
+
+	for (i = 0; i < ARRAY_SIZE(meson_hs400_areas); i++) {
+		if (meson_hs400_areas[i].blk + meson_hs400_areas[i].blocks > sectors)
+			continue;
+		host->hs400_ref[n].blk = meson_hs400_areas[i].blk;
+		host->hs400_ref[n].blocks = meson_hs400_areas[i].blocks;
+		n++;
+	}
+	if (n <= HS400_FIRST_STROBE_AREA)
+		return -ENOSPC;
+	host->hs400_nregions = n;
+
+	for (pass = 0; pass < 2; pass++) {
+		for (i = 0; i < n; i++) {
+			err = meson_mmc_hs400_read_area(mmc, i, &crc);
+			if (err)
+				return err;
+			if (!pass)
+				host->hs400_ref[i].crc = crc;
+			else if (crc != host->hs400_ref[i].crc)
+				return -EILSEQ;
+		}
+	}
+
+	return 0;
+}
+
+/* Strobe test: the reads of the Amlogic driver, data compared as well */
+static int meson_mmc_hs400_test_strobe(struct mmc_host *mmc)
+{
+	struct meson_host *host = mmc_priv(mmc);
+	unsigned int i;
+	int err;
+	u32 crc;
+
+	for (i = HS400_FIRST_STROBE_AREA; i < host->hs400_nregions; i++) {
+		err = meson_mmc_hs400_read_area(mmc, i, &crc);
+		if (err)
+			return err;
+		if (crc != host->hs400_ref[i].crc)
+			return -EILSEQ;
+	}
+
+	return 0;
+}
+
+/* Longest range of passing steps; the first one on a tie */
+static struct meson_hs400_win meson_mmc_hs400_window(const unsigned long *ok)
+{
+	struct meson_hs400_win win = { .start = -1, .size = 0 };
+	unsigned int start, end;
+
+	for_each_set_bitrange(start, end, ok, HS400_STEPS) {
+		if ((int)(end - start) > win.size) {
+			win.start = start;
+			win.size = end - start;
+		}
+	}
+
+	return win;
+}
+
+static void meson_mmc_hs400_set_cmd(struct meson_host *host, int delay)
+{
+	host->hs400_delay2 &= ~DELAY2_CMD_MASK;
+	host->hs400_delay2 |= FIELD_PREP(DELAY2_CMD_MASK, delay);
+	writel(host->hs400_delay2, host->regs + SD_EMMC_DELAY2);
+}
+
+static void meson_mmc_hs400_set_ds(struct meson_host *host, int shift)
+{
+	host->hs400_ds = shift;
+	writel(INTF3_SD_INTF3 | FIELD_PREP(INTF3_DS_SHT_M_MASK, shift),
+	       host->regs + SD_EMMC_INTF3);
+}
+
+/*
+ * The Amlogic HS400 tuning (aml_emmc_hs400_tl1): fixed data line delays,
+ * then the command line delay from CMD13 and the strobe shift from reads,
+ * each in the middle of its longest passing range.
+ */
+static int meson_mmc_hs400_calibrate(struct mmc_host *mmc,
+				     struct mmc_card *card, const char **why)
+{
+	struct meson_host *host = mmc_priv(mmc);
+	DECLARE_BITMAP(ok, HS400_STEPS);
+	struct meson_hs400_win win;
+	unsigned int i, n, good;
+	int cmd, ds;
+
+	host->hs400_delay1 = meson_mmc_hs400_lines(HS400_LINE_DELAY, 5);
+	host->hs400_delay2 = meson_mmc_hs400_lines(HS400_LINE_DELAY, 3);
+	host->hs400_ds = 0;
+	meson_mmc_hs400_timing(host);
+
+	/* Command line */
+	bitmap_zero(ok, HS400_STEPS);
+	for (i = 0; i < HS400_STEPS; i++) {
+		meson_mmc_hs400_set_cmd(host, i);
+		for (n = 0; n < HS400_CMD_TRIES; n++)
+			if (meson_mmc_hs400_cmd13(mmc, card->rca))
+				break;
+		if (n == HS400_CMD_TRIES)
+			__set_bit(i, ok);
+		if (host->hs400_stuck)
+			goto stuck;
+	}
+
+	win = meson_mmc_hs400_window(ok);
+	host->hs400_cmd_win = win;
+	cmd = win.start + win.size / 2;
+	dev_info(host->dev, "HS400 command delay sweep: pass %*pbl, middle %d\n",
+		 HS400_STEPS, ok, win.size ? cmd : -1);
+	if (win.size < HS400_MIN_WINDOW) {
+		*why = "command window too small";
+		return -EIO;
+	}
+	meson_mmc_hs400_set_cmd(host, cmd);
+	if (meson_mmc_hs400_recover(mmc, card->rca)) {
+		*why = "card lost after the command sweep";
+		return -EIO;
+	}
+
+	/* Data strobe */
+	bitmap_zero(ok, HS400_STEPS);
+	for (i = 0, good = 0; i < HS400_STEPS; i++) {
+		meson_mmc_hs400_set_ds(host, i);
+		if (!meson_mmc_hs400_test_strobe(mmc)) {
+			__set_bit(i, ok);
+			good++;
+			continue;
+		}
+		if (host->hs400_stuck)
+			goto stuck;
+		if (meson_mmc_hs400_recover(mmc, card->rca)) {
+			*why = "card lost during the strobe sweep";
+			return -EIO;
+		}
+		if (good > HS400_DS_STOP)
+			break;
+	}
+
+	win = meson_mmc_hs400_window(ok);
+	host->hs400_ds_win = win;
+	ds = win.start + win.size / 2;
+	dev_info(host->dev, "HS400 strobe shift sweep (command delay %d): pass %*pbl%s, middle %d\n",
+		 cmd, HS400_STEPS, ok, i < HS400_STEPS ? " (stopped early)" : "",
+		 win.size ? ds : -1);
+	if (win.size < HS400_MIN_WINDOW) {
+		*why = "strobe window too small";
+		return -EIO;
+	}
+	meson_mmc_hs400_set_ds(host, ds);
+
+	/*
+	 * A wide CMD13 window does not show where the command line works
+	 * best: place the delay again from single block reads.
+	 */
+	if (host->hs400_cmd_win.size >= HS400_CMD_WIN_READS) {
+		bitmap_zero(ok, HS400_STEPS);
+		for (i = 0; i < HS400_STEPS; i++) {
+			meson_mmc_hs400_set_cmd(host, i);
+			for (n = 0; n < HS400_CMD_TRIES; n++)
+				if (meson_mmc_hs400_read(mmc, MMC_READ_SINGLE_BLOCK,
+							 n, 1, NULL))
+					break;
+			if (n == HS400_CMD_TRIES)
+				__set_bit(i, ok);
+			if (host->hs400_stuck)
+				goto stuck;
+		}
+
+		win = meson_mmc_hs400_window(ok);
+		dev_info(host->dev, "HS400 command delay sweep with reads: pass %*pbl\n",
+			 HS400_STEPS, ok);
+		if (win.size >= HS400_MIN_WINDOW) {
+			host->hs400_cmd_win = win;
+			cmd = win.start + win.size / 2;
+		}
+		meson_mmc_hs400_set_cmd(host, cmd);
+		if (meson_mmc_hs400_recover(mmc, card->rca)) {
+			*why = "card lost after the read sweep";
+			return -EIO;
+		}
+	}
+
+	return 0;
+
+stuck:
+	*why = "controller stuck";
+	return -ETIMEDOUT;
+}
+
+/* In HS400, with the tuned timing: everything must read as in HS200 */
+static int meson_mmc_hs400_check(struct mmc_host *mmc, struct mmc_card *card,
+				 const char **why)
+{
+	struct meson_host *host = mmc_priv(mmc);
+	unsigned int loop, i;
+	int err;
+	u32 crc;
+
+	for (loop = 0; loop < HS400_CHECK_LOOPS; loop++) {
+		for (i = 0; i < 10; i++) {
+			err = meson_mmc_hs400_cmd13(mmc, card->rca);
+			if (err) {
+				*why = "status error";
+				return err;
+			}
+		}
+
+		for (i = 0; i < host->hs400_nregions; i++) {
+			err = meson_mmc_hs400_read_area(mmc, i, &crc);
+			if (!err && crc != host->hs400_ref[i].crc) {
+				*why = "data differs from HS200";
+				err = -EILSEQ;
+			} else if (err) {
+				*why = "read error";
+			}
+			if (err) {
+				dev_warn(host->dev, "HS400 check: %s at block %u (%u blocks), pass %u\n",
+					 *why, host->hs400_ref[i].blk,
+					 host->hs400_ref[i].blocks, loop + 1);
+				return err;
+			}
+		}
+	}
+
+	return 0;
+}
+
+static void meson_mmc_hs400_give_up(struct meson_host *host, const char *why,
+				    int err)
+{
+	host->mmc->caps2 &= ~(MMC_CAP2_HS400 | MMC_CAP2_HS400_ES);
+	if (!host->hs400_off) {
+		host->hs400_off = true;
+		host->hs400_off_reason = why;
+		host->hs400_off_err = err;
+	}
+}
+
+/*
+ * Any error in HS400 outside of the tuning: run the card in HS200 from now
+ * on. The re-tune that the core then does stays in HS200.
+ */
+static void meson_mmc_hs400_error(struct meson_host *host,
+				  struct mmc_command *cmd)
+{
+	struct mmc_host *mmc = host->mmc;
+
+	if (mmc->ios.timing != MMC_TIMING_MMC_HS400 || host->hs400_tuning ||
+	    host->hs400_off)
+		return;
+
+	meson_mmc_hs400_give_up(host, "error in use", cmd->error);
+	dev_warn(host->dev, "HS400 error on CMD%u (%d), using HS200\n",
+		 cmd->opcode, cmd->error);
+	mmc_retune_needed(mmc);
+}
+
+static int meson_mmc_prepare_hs400_tuning(struct mmc_host *mmc,
+					  struct mmc_ios *ios)
+{
+	struct meson_host *host = mmc_priv(mmc);
+
+	host->hs400_planned = host->hs400_buf && !host->hs400_off;
+	host->hs400_ref_ok = false;
+
+	return 0;
+}
+
+/*
+ * Called by the core in HS400 right after the switch, with re-tuning held:
+ * tune, check, and on any problem stop offering HS400. The core then fails
+ * this init and brings the card up again in HS200.
+ */
+static int meson_mmc_hs400_tune(struct mmc_host *mmc, struct mmc_card *card)
+{
+	struct meson_host *host = mmc_priv(mmc);
+	ktime_t start = ktime_get();
+	const char *why = NULL;
+	unsigned int i, kib = 0;
+	int err;
+
+	host->hs400_planned = false;
+	host->hs400_stuck = false;
+	host->hs400_tuning = true;
+
+	if (host->hs400_off) {
+		why = "turned off earlier";
+		err = -EIO;
+	} else if (!host->hs400_ref_ok) {
+		why = "no HS200 reference";
+		err = -EIO;
+	} else if (mmc_card_is_blockaddr(card) != host->hs400_blockaddr) {
+		why = "addressing mode";
+		err = -EIO;
+	} else {
+		err = meson_mmc_hs400_calibrate(mmc, card, &why);
+		if (!err)
+			err = meson_mmc_hs400_check(mmc, card, &why);
+	}
+
+	host->hs400_tuning = false;
+	host->hs400_ref_ok = false;
+
 	if (err) {
-		dev_warn(host->dev, "HS400 check failed (%d), using HS200\n", err);
-		mmc->caps2 &= ~(MMC_CAP2_HS400 | MMC_CAP2_HS400_ES);
+		meson_mmc_hs400_give_up(host, why, err);
+		dev_warn(host->dev, "HS400 tuning failed, using HS200 (%s: %d)\n",
+			 why, err);
 		return err;
 	}
 
-	dev_info(host->dev, "HS400 at %u Hz\n", mmc->actual_clock);
+	for (i = 0; i < host->hs400_nregions; i++)
+		kib += host->hs400_ref[i].blocks / 2;
+
+	host->hs400_tunes++;
+	dev_info(host->dev,
+		 "HS400 tuned: command delay %lu (%d-%d), strobe shift %u (%d-%d), %u KiB checked %u times, %lld ms\n",
+		 FIELD_GET(DELAY2_CMD_MASK, host->hs400_delay2),
+		 host->hs400_cmd_win.start,
+		 host->hs400_cmd_win.start + host->hs400_cmd_win.size - 1,
+		 host->hs400_ds, host->hs400_ds_win.start,
+		 host->hs400_ds_win.start + host->hs400_ds_win.size - 1,
+		 kib, HS400_CHECK_LOOPS,
+		 ktime_ms_delta(ktime_get(), start));
+
 	return 0;
 }
+
+static int meson_mmc_execute_tuning(struct mmc_host *mmc, u32 opcode)
+{
+	struct meson_host *host = mmc_priv(mmc);
+	int err;
+
+	err = meson_mmc_resampling_tuning(mmc, opcode);
+	if (err || !host->hs400_planned)
+		return err;
+
+	/* HS200 works: take the reference for the HS400 check */
+	host->hs400_planned = false;
+	host->hs400_stuck = false;
+	host->hs400_tuning = true;
+	err = meson_mmc_hs400_reference(mmc);
+	host->hs400_tuning = false;
+
+	if (err) {
+		struct mmc_command stop = {
+			.opcode = MMC_STOP_TRANSMISSION,
+			.flags = MMC_RSP_R1B | MMC_CMD_AC,
+		};
+
+		mmc_wait_for_cmd(mmc, &stop, 0);
+		dev_warn(host->dev, "HS200 reference read failed (%d)\n", err);
+		return 0;
+	}
+
+	host->hs400_ref_ok = true;
+	return 0;
+}
+
+static int meson_mmc_hs400_show(struct seq_file *s, void *unused)
+{
+	struct meson_host *host = s->private;
+	struct mmc_host *mmc = host->mmc;
+	bool on = mmc->ios.timing == MMC_TIMING_MMC_HS400;
+
+	if (on)
+		seq_puts(s, "state: HS400\n");
+	else if (host->hs400_off)
+		seq_printf(s, "state: off (%s: %d)\n", host->hs400_off_reason,
+			   host->hs400_off_err);
+	else
+		seq_puts(s, "state: not used\n");
+
+	seq_printf(s, "tunings: %u\n", host->hs400_tunes);
+	seq_printf(s, "line delay: %u\n", HS400_LINE_DELAY);
+	seq_printf(s, "command delay: %lu, window %d-%d\n",
+		   FIELD_GET(DELAY2_CMD_MASK, host->hs400_delay2),
+		   host->hs400_cmd_win.start,
+		   host->hs400_cmd_win.start + host->hs400_cmd_win.size - 1);
+	seq_printf(s, "strobe shift: %u, window %d-%d\n", host->hs400_ds,
+		   host->hs400_ds_win.start,
+		   host->hs400_ds_win.start + host->hs400_ds_win.size - 1);
+
+	if (on)
+		seq_printf(s, "registers: clock 0x%08x delay1 0x%08x delay2 0x%08x adjust 0x%08x intf3 0x%08x cfg 0x%08x irq_en 0x%08x\n",
+			   readl(host->regs + SD_EMMC_CLOCK),
+			   readl(host->regs + SD_EMMC_DELAY1),
+			   readl(host->regs + SD_EMMC_DELAY2),
+			   readl(host->regs + host->data->adjust),
+			   readl(host->regs + SD_EMMC_INTF3),
+			   readl(host->regs + SD_EMMC_CFG),
+			   readl(host->regs + SD_EMMC_IRQ_EN));
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(meson_mmc_hs400);
 
 static void meson_mmc_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 {
@@ -1199,6 +1767,7 @@ static irqreturn_t meson_mmc_irq_thread(int irq, void *dev_id)
 
 	if (cmd->error) {
 		meson_mmc_wait_desc_stop(host);
+		meson_mmc_hs400_error(host, cmd);
 		meson_mmc_request_done(host->mmc, cmd->mrq);
 
 		return IRQ_HANDLED;
@@ -1264,6 +1833,9 @@ static void meson_mmc_req_timeout(struct work_struct *work)
 	cmd->error = -ETIMEDOUT;
 	if (cmd->data)
 		cmd->data->error = -ETIMEDOUT;
+	if (host->hs400_tuning)
+		host->hs400_stuck = true;
+	meson_mmc_hs400_error(host, cmd);
 	meson_mmc_request_done(host->mmc, cmd->mrq);
 out:
 	enable_irq(host->irq);
@@ -1340,8 +1912,9 @@ static const struct mmc_host_ops meson_mmc_ops = {
 	.get_cd         = mmc_gpio_get_cd,
 	.pre_req	= meson_mmc_pre_req,
 	.post_req	= meson_mmc_post_req,
-	.execute_tuning = meson_mmc_resampling_tuning,
-	.execute_hs400_tuning = meson_mmc_hs400_check,
+	.execute_tuning = meson_mmc_execute_tuning,
+	.prepare_hs400_tuning = meson_mmc_prepare_hs400_tuning,
+	.execute_hs400_tuning = meson_mmc_hs400_tune,
 	.card_busy	= meson_mmc_card_busy,
 	.start_signal_voltage_switch = meson_mmc_voltage_switch,
 	.enable_sdio_irq = meson_mmc_enable_sdio_irq,
@@ -1465,11 +2038,21 @@ static int meson_mmc_probe(struct platform_device *pdev)
 	mmc->max_seg_size = mmc->max_req_size;
 
 	/*
-	 * HS400 is only known to work on SC2, with the timing found by the
-	 * Amlogic driver. Keep it off everywhere else.
+	 * HS400 is only known to work on SC2, with the tuning of the Amlogic
+	 * driver. Keep it off everywhere else.
 	 */
 	if (!host->data->hs400)
 		mmc->caps2 &= ~MMC_CAP2_HS400;
+
+	if (mmc->caps2 & MMC_CAP2_HS400) {
+		/* buffer for the HS400 check reads, one request long */
+		host->hs400_buf = (u8 *)devm_get_free_pages(&pdev->dev, GFP_KERNEL,
+				get_order(HS400_BUF_BLOCKS * 512));
+		if (!host->hs400_buf)
+			mmc->caps2 &= ~MMC_CAP2_HS400;
+		host->hs400_delay1 = meson_mmc_hs400_lines(HS400_LINE_DELAY, 5);
+		host->hs400_delay2 = meson_mmc_hs400_lines(HS400_LINE_DELAY, 3);
+	}
 
 	if (host->dram_access_quirk) {
 		/*
@@ -1506,6 +2089,10 @@ static int meson_mmc_probe(struct platform_device *pdev)
 	ret = mmc_add_host(mmc);
 	if (ret)
 		goto err_free_irq;
+
+	if (host->data->hs400)
+		debugfs_create_file("hs400", 0400, mmc->debugfs_root, host,
+				    &meson_mmc_hs400_fops);
 
 	return 0;
 
@@ -1555,9 +2142,6 @@ static const struct meson_mmc_data meson_sc2_data = {
 	.hs400		= true,
 	.hs400_src_rate	= 800000000,
 	.hs400_tx_delay	= 0x16,
-	.hs400_delay1	= 0x0c30c30c,	/* D0-D4: 12 cells */
-	.hs400_delay2	= 0x2e00c30c,	/* D5-D7: 12 cells, CMD: 46 */
-	.hs400_ds_shift	= 17,
 };
 
 static const struct of_device_id meson_mmc_of_match[] = {
