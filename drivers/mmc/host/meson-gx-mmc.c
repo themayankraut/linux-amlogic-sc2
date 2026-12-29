@@ -16,6 +16,7 @@
 #include <linux/platform_device.h>
 #include <linux/ioport.h>
 #include <linux/dma-mapping.h>
+#include <linux/workqueue.h>
 #include <linux/mmc/card.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/mmc.h>
@@ -139,6 +140,12 @@
 #define SD_EMMC_PRE_REQ_DONE BIT(0)
 #define SD_EMMC_DESC_CHAIN_MODE BIT(1)
 
+/*
+ * Requests are also timed in software, in case the controller never raises
+ * its own timeout: the core waits for every request without a limit.
+ */
+#define SD_EMMC_SW_TIMEOUT_MARGIN 1000 /* in ms, on top of the hardware one */
+
 #define MUX_CLK_NUM_PARENTS 2
 
 struct meson_mmc_data {
@@ -198,6 +205,10 @@ struct meson_host {
 	bool needs_pre_post_req;
 
 	spinlock_t lock;
+
+	/* software request timeout */
+	struct delayed_work req_timeout;
+	unsigned long req_deadline;
 };
 
 #define CMD_CFG_LENGTH_MASK GENMASK(8, 0)
@@ -793,10 +804,22 @@ static void meson_mmc_request_done(struct mmc_host *mmc,
 {
 	struct meson_host *host = mmc_priv(mmc);
 
+	cancel_delayed_work(&host->req_timeout);
 	host->cmd = NULL;
 	if (host->needs_pre_post_req)
 		meson_mmc_post_req(mmc, mrq, 0);
 	mmc_request_done(host->mmc, mrq);
+}
+
+/* Arm the software timeout of a command: the hardware one plus a margin */
+static void meson_mmc_arm_timeout(struct meson_host *host, unsigned int msecs)
+{
+	unsigned long delay = msecs_to_jiffies(msecs + SD_EMMC_SW_TIMEOUT_MARGIN);
+
+	WRITE_ONCE(host->req_deadline, jiffies + delay);
+	/* the deadline must be visible before the command it belongs to */
+	smp_wmb();
+	mod_delayed_work(system_dfl_wq, &host->req_timeout, delay);
 }
 
 static void meson_mmc_set_blksz(struct mmc_host *mmc, unsigned int blksz)
@@ -932,9 +955,16 @@ static void meson_mmc_start_cmd(struct mmc_host *mmc, struct mmc_command *cmd)
 	struct mmc_data *data = cmd->data;
 	u32 cmd_cfg = 0, cmd_data = 0;
 	unsigned int xfer_bytes = 0;
+	unsigned int timeout;
 
 	/* Setup descriptors */
 	dma_rmb();
+
+	if (data)
+		timeout = meson_mmc_get_timeout_msecs(data);
+	else
+		timeout = meson_mmc_get_cmd_timeout_msecs(cmd);
+	meson_mmc_arm_timeout(host, timeout);
 
 	host->cmd = cmd;
 
@@ -947,8 +977,7 @@ static void meson_mmc_start_cmd(struct mmc_host *mmc, struct mmc_command *cmd)
 	if (data) {
 		data->bytes_xfered = 0;
 		cmd_cfg |= CMD_CFG_DATA_IO;
-		cmd_cfg |= FIELD_PREP(CMD_CFG_TIMEOUT_MASK,
-				      ilog2(meson_mmc_get_timeout_msecs(data)));
+		cmd_cfg |= FIELD_PREP(CMD_CFG_TIMEOUT_MASK, ilog2(timeout));
 
 		if (meson_mmc_desc_chain_mode(data)) {
 			meson_mmc_desc_chain_transfer(mmc, cmd_cfg);
@@ -978,8 +1007,7 @@ static void meson_mmc_start_cmd(struct mmc_host *mmc, struct mmc_command *cmd)
 
 		cmd_data = host->bounce_dma_addr & CMD_DATA_MASK;
 	} else {
-		cmd_cfg |= FIELD_PREP(CMD_CFG_TIMEOUT_MASK,
-				      ilog2(meson_mmc_get_cmd_timeout_msecs(cmd)));
+		cmd_cfg |= FIELD_PREP(CMD_CFG_TIMEOUT_MASK, ilog2(timeout));
 	}
 
 	/* Last descriptor */
@@ -1196,6 +1224,51 @@ static irqreturn_t meson_mmc_irq_thread(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+/*
+ * The core waits for each request without a time limit, so a command that
+ * the controller never finishes would block the card for good. Fail it once
+ * its hardware timeout plus a margin has passed. With the interrupt disabled
+ * neither handler runs, and only they complete requests otherwise.
+ */
+static void meson_mmc_req_timeout(struct work_struct *work)
+{
+	struct meson_host *host = container_of(to_delayed_work(work),
+					       struct meson_host, req_timeout);
+	struct mmc_command *cmd;
+	unsigned long deadline;
+
+	disable_irq(host->irq);
+
+	cmd = READ_ONCE(host->cmd);
+	/* pairs with meson_mmc_arm_timeout(): the deadline of this command */
+	smp_rmb();
+	deadline = READ_ONCE(host->req_deadline);
+
+	if (!cmd)
+		goto out;
+
+	if (time_before(jiffies, deadline)) {
+		mod_delayed_work(system_dfl_wq, &host->req_timeout,
+				 deadline - jiffies);
+		goto out;
+	}
+
+	dev_err(host->dev, "CMD%u not finished by the controller, status 0x%08x, failing it\n",
+		cmd->opcode, readl(host->regs + SD_EMMC_STATUS));
+
+	/* Stop the descriptor chain, drop what it raised */
+	writel(0, host->regs + SD_EMMC_START);
+	meson_mmc_wait_desc_stop(host);
+	writel(IRQ_EN_MASK, host->regs + SD_EMMC_STATUS);
+
+	cmd->error = -ETIMEDOUT;
+	if (cmd->data)
+		cmd->data->error = -ETIMEDOUT;
+	meson_mmc_request_done(host->mmc, cmd->mrq);
+out:
+	enable_irq(host->irq);
+}
+
 static void meson_mmc_cfg_init(struct meson_host *host)
 {
 	u32 cfg = 0;
@@ -1362,6 +1435,8 @@ static int meson_mmc_probe(struct platform_device *pdev)
 	writel(IRQ_EN_MASK, host->regs + SD_EMMC_STATUS);
 	writel(IRQ_EN_MASK, host->regs + SD_EMMC_IRQ_EN);
 
+	INIT_DELAYED_WORK(&host->req_timeout, meson_mmc_req_timeout);
+
 	ret = request_threaded_irq(host->irq, meson_mmc_irq,
 				   meson_mmc_irq_thread, IRQF_ONESHOT,
 				   dev_name(&pdev->dev), host);
@@ -1446,6 +1521,7 @@ static void meson_mmc_remove(struct platform_device *pdev)
 	struct meson_host *host = dev_get_drvdata(&pdev->dev);
 
 	mmc_remove_host(host->mmc);
+	cancel_delayed_work_sync(&host->req_timeout);
 
 	/* disable interrupts */
 	writel(0, host->regs + SD_EMMC_IRQ_EN);
