@@ -2400,7 +2400,7 @@ static const struct mmc_bus_ops mmc_ops = {
 int mmc_attach_mmc(struct mmc_host *host)
 {
 	int err;
-	u32 ocr, rocr;
+	u32 ocr, rocr, caps2;
 
 	WARN_ON(!host->claimed);
 
@@ -2438,7 +2438,21 @@ int mmc_attach_mmc(struct mmc_host *host)
 	/*
 	 * Detect and init the card.
 	 */
+	caps2 = host->caps2;
 	err = mmc_init_card(host, rocr, NULL);
+
+	/*
+	 * A host may find during the HS400 switch that it cannot run this card
+	 * in HS400, and stop offering it. Bring the card up again without
+	 * HS400 instead of leaving it unusable: nothing retries the init of a
+	 * non-removable card later.
+	 */
+	if (err && (caps2 & MMC_CAP2_HS400) && !(host->caps2 & MMC_CAP2_HS400)) {
+		pr_warn("%s: retrying card init without HS400\n",
+			mmc_hostname(host));
+		mmc_power_cycle(host, rocr);
+		err = mmc_init_card(host, rocr, NULL);
+	}
 	if (err)
 		goto err;
 

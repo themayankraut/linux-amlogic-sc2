@@ -196,7 +196,8 @@ int mmc_retune(struct mmc_host *host)
 	if (err)
 		goto out;
 
-	if (return_to_hs400)
+	/* Stay in HS200 if the host has stopped offering HS400 meanwhile */
+	if (return_to_hs400 && (host->caps2 & MMC_CAP2_HS400))
 		err = mmc_hs200_to_hs400(host->card);
 out:
 	host->doing_retune = 0;
