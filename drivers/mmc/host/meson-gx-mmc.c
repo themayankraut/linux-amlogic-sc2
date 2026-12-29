@@ -173,6 +173,20 @@
 
 #define MUX_CLK_NUM_PARENTS 2
 
+static bool no_hs400;
+module_param(no_hs400, bool, 0444);
+MODULE_PARM_DESC(no_hs400, "Never use HS400, run HS400 capable eMMC in HS200");
+
+static int hs400_ds_offset;
+module_param(hs400_ds_offset, int, 0444);
+MODULE_PARM_DESC(hs400_ds_offset,
+		 "Test only: move the tuned HS400 strobe shift by this many steps");
+
+static int hs400_cmd_offset;
+module_param(hs400_cmd_offset, int, 0444);
+MODULE_PARM_DESC(hs400_cmd_offset,
+		 "Test only: move the tuned HS400 command delay by this many steps");
+
 struct meson_mmc_data {
 	unsigned int tx_delay_mask;
 	unsigned int rx_delay_mask;
@@ -1084,6 +1098,15 @@ static int meson_mmc_hs400_calibrate(struct mmc_host *mmc,
 		}
 	}
 
+	if (hs400_cmd_offset || hs400_ds_offset) {
+		cmd = clamp(cmd + hs400_cmd_offset, 0, HS400_STEPS - 1);
+		ds = clamp(ds + hs400_ds_offset, 0, HS400_STEPS - 1);
+		dev_warn(host->dev, "HS400 test offsets: command delay %d, strobe shift %d\n",
+			 cmd, ds);
+		meson_mmc_hs400_set_cmd(host, cmd);
+		meson_mmc_hs400_set_ds(host, ds);
+	}
+
 	return 0;
 
 stuck:
@@ -1268,6 +1291,8 @@ static int meson_mmc_hs400_show(struct seq_file *s, void *unused)
 
 	if (on)
 		seq_puts(s, "state: HS400\n");
+	else if (no_hs400)
+		seq_puts(s, "state: off (no_hs400)\n");
 	else if (host->hs400_off)
 		seq_printf(s, "state: off (%s: %d)\n", host->hs400_off_reason,
 			   host->hs400_off_err);
@@ -1283,6 +1308,8 @@ static int meson_mmc_hs400_show(struct seq_file *s, void *unused)
 	seq_printf(s, "strobe shift: %u, window %d-%d\n", host->hs400_ds,
 		   host->hs400_ds_win.start,
 		   host->hs400_ds_win.start + host->hs400_ds_win.size - 1);
+	seq_printf(s, "test offsets: command %d, strobe %d\n",
+		   hs400_cmd_offset, hs400_ds_offset);
 
 	if (on)
 		seq_printf(s, "registers: clock 0x%08x delay1 0x%08x delay2 0x%08x adjust 0x%08x intf3 0x%08x cfg 0x%08x irq_en 0x%08x\n",
@@ -2039,9 +2066,11 @@ static int meson_mmc_probe(struct platform_device *pdev)
 
 	/*
 	 * HS400 is only known to work on SC2, with the tuning of the Amlogic
-	 * driver. Keep it off everywhere else.
+	 * driver. Keep it off everywhere else, and when asked to.
 	 */
-	if (!host->data->hs400)
+	if (host->data->hs400 && no_hs400 && (mmc->caps2 & MMC_CAP2_HS400))
+		dev_info(&pdev->dev, "HS400 turned off (no_hs400), using HS200\n");
+	if (!host->data->hs400 || no_hs400)
 		mmc->caps2 &= ~MMC_CAP2_HS400;
 
 	if (mmc->caps2 & MMC_CAP2_HS400) {
